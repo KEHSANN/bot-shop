@@ -65,6 +65,10 @@ class UserServiceProtocol(Protocol):
 
     async def set_blocked(self, user_id: int, *, blocked: bool, admin_id: int) -> UserDTO: ...
 
+    async def adjust_balance(self, adjustment: BalanceAdjustmentDTO) -> tuple[UserDTO, WalletLedgerDTO]: ...
+
+    async def get_wallet_history(self, user_id: int, *, limit: int = 20, offset: int = 0) -> list[WalletLedgerDTO]: ...
+
 
 @runtime_checkable
 class WebUserServiceProtocol(UserServiceProtocol, Protocol):
@@ -94,10 +98,6 @@ class WebUserServiceProtocol(UserServiceProtocol, Protocol):
         first_name: str | None = None,
         last_name: str | None = None,
     ) -> UserDTO: ...
-
-    async def adjust_balance(self, adjustment: BalanceAdjustmentDTO) -> tuple[UserDTO, WalletLedgerDTO]: ...
-
-    async def get_wallet_history(self, user_id: int, *, limit: int = 20, offset: int = 0) -> list[WalletLedgerDTO]: ...
 
 
 @runtime_checkable
