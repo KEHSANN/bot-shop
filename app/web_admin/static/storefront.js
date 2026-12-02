@@ -1,4 +1,4 @@
-/* Persian RTL AI-Accounts Storefront Client */
+/* Persian RTL AI-Accounts Storefront Client — Enhanced Luxury UX */
 (function () {
   "use strict";
 
@@ -22,6 +22,13 @@
     return String(value).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
   }
 
+  function toEnDigits(value) {
+    return String(value || "")
+      .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+      .replace(/[^\d]/g, "");
+  }
+
   function formatIrt(amount) {
     const num = Math.round(Number(amount || 0));
     if (!Number.isFinite(num)) return "۰ تومان";
@@ -30,7 +37,7 @@
 
   function formatCardNumber(card) {
     const digits = String(card || "").replace(/\D/g, "");
-    return digits.replace(/(\d{4})(?=\d)/g, "$1 - ");
+    return digits.replace(/(\d{4})(?=\d)/g, "$1  ");
   }
 
   function formatDate(iso) {
@@ -45,6 +52,14 @@
     }
   }
 
+  function resolveBrandEmblem(prod) {
+    const text = `${prod.slug || ""} ${prod.title || ""}`.toLowerCase();
+    if (text.includes("gemini")) return "✨";
+    if (text.includes("chatgpt") || text.includes("gpt") || text.includes("openai")) return "🧠";
+    if (text.includes("claude")) return "⚡";
+    return prod.color_emoji || "🤖";
+  }
+
   function showToast(message, type = "info") {
     const host = document.getElementById("toast-container");
     if (!host) return;
@@ -55,7 +70,7 @@
         : type === "success"
           ? "bg-emerald-950/95 border-emerald-500/60 text-emerald-100"
           : "bg-slate-900/95 border-blue-500/60 text-slate-100";
-    el.className = `rounded-2xl border px-4 py-3 text-xs font-bold shadow-xl backdrop-blur-md animate-in ${colorCls}`;
+    el.className = `rounded-2xl border px-4 py-3 text-xs font-bold shadow-2xl backdrop-blur-md animate-in ${colorCls}`;
     el.textContent = message;
     host.appendChild(el);
     setTimeout(() => el.remove(), 4200);
@@ -90,11 +105,12 @@
       panel.classList.toggle("hidden", panel.id !== `tab-${tabName}`);
     });
     document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
-      const active = btn.dataset.tab === tabName;
-      btn.classList.toggle("tab-btn-active", active);
-      btn.classList.toggle("bg-slate-900/80", !active);
-      btn.classList.toggle("text-slate-300", !active);
+      btn.classList.toggle("tab-btn-active", btn.dataset.tab === tabName);
     });
+    document.querySelectorAll(".mobile-nav-btn").forEach((btn) => {
+      btn.classList.toggle("mobile-nav-active", btn.dataset.tab === tabName);
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
     if ((tabName === "orders" || tabName === "support" || tabName === "deposit") && state.user) {
       loadMeData();
     }
@@ -111,6 +127,10 @@
     document.getElementById("auth-modal")?.classList.add("hidden");
   }
 
+  function closePurchaseModal() {
+    document.getElementById("purchase-modal")?.classList.add("hidden");
+  }
+
   function setAuthMode(mode) {
     const isLogin = mode === "login";
     document.getElementById("auth-login-form")?.classList.toggle("hidden", !isLogin);
@@ -119,11 +139,11 @@
     const regBtn = document.getElementById("auth-switch-register");
     if (loginBtn && regBtn) {
       loginBtn.className = isLogin
-        ? "py-2 rounded-xl bg-blue-600 text-white transition"
-        : "py-2 rounded-xl text-slate-400 hover:text-white transition";
+        ? "py-2.5 rounded-xl bg-blue-600 text-white transition"
+        : "py-2.5 rounded-xl text-slate-400 hover:text-white transition";
       regBtn.className = !isLogin
-        ? "py-2 rounded-xl bg-emerald-500 text-slate-950 font-extrabold transition"
-        : "py-2 rounded-xl text-slate-400 hover:text-white transition";
+        ? "py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-extrabold transition"
+        : "py-2.5 rounded-xl text-slate-400 hover:text-white transition";
     }
   }
 
@@ -133,9 +153,9 @@
     area.innerHTML = "";
     if (!state.user) {
       const btn = document.createElement("button");
+      btn.id = "open-auth-btn";
       btn.type = "button";
-      btn.className =
-        "px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-extrabold text-xs shadow-lg shadow-emerald-500/20 transition";
+      btn.className = "btn-emerald";
       btn.textContent = "ورود / ثبت‌نام";
       btn.addEventListener("click", () => openAuthModal("login"));
       area.appendChild(btn);
@@ -143,18 +163,18 @@
       const balBtn = document.createElement("button");
       balBtn.type = "button";
       balBtn.className =
-        "px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-xs font-extrabold hover:bg-emerald-500/25 transition";
+        "px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-xs font-extrabold hover:bg-emerald-500/25 transition";
       balBtn.textContent = `💰 ${formatIrt(state.user.balance_irt)}`;
       balBtn.addEventListener("click", () => switchTab("orders"));
 
       const userChip = document.createElement("span");
-      userChip.className = "hidden md:inline-flex items-center px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-300 max-w-[180px] truncate";
+      userChip.className = "hidden lg:inline-flex items-center px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300 max-w-[175px] truncate";
       userChip.textContent = state.user.full_name || state.user.email || "کاربر";
 
       const logoutBtn = document.createElement("button");
       logoutBtn.type = "button";
       logoutBtn.className =
-        "px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-red-950/60 border border-slate-700 hover:border-red-500/40 text-xs text-slate-300 hover:text-red-200 transition";
+        "px-3 py-2 rounded-xl bg-slate-900 hover:bg-red-950/60 border border-slate-700 hover:border-red-500/40 text-xs text-slate-300 hover:text-red-200 transition";
       logoutBtn.textContent = "خروج";
       logoutBtn.addEventListener("click", handleLogout);
 
@@ -189,11 +209,11 @@
       btn.type = "button";
       const isActive = state.selectedCategoryId === id;
       btn.className = isActive
-        ? "px-3.5 py-2 rounded-2xl text-xs font-extrabold text-white border transition shadow-md"
-        : "px-3.5 py-2 rounded-2xl text-xs font-bold bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-800 transition";
+        ? "px-4 py-2 rounded-2xl text-xs font-extrabold text-white border transition shadow-md"
+        : "px-4 py-2 rounded-2xl text-xs font-bold bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-800 transition";
       if (isActive) {
         const hex = colorHex || "#3b82f6";
-        btn.style.backgroundColor = `${hex}2e`;
+        btn.style.backgroundColor = `${hex}30`;
         btn.style.borderColor = hex;
       }
       btn.textContent = label;
@@ -205,7 +225,7 @@
       return btn;
     };
 
-    host.appendChild(makePill(null, "✨ همه محصولات", "#3b82f6"));
+    host.appendChild(makePill(null, "✨ همه اشتراک‌ها", "#38bdf8"));
     state.categories.forEach((cat) => {
       host.appendChild(makePill(cat.id, `${cat.color_emoji || ""} ${cat.name}`.trim(), cat.color_hex));
     });
@@ -224,7 +244,7 @@
 
   function getStockInfo(prod) {
     if (prod.delivery_type === "manual" && prod.manual_stock_count === -1) {
-      return { text: "موجود (نامحدود)", available: true, count: -1 };
+      return { text: "موجود • آماده فعال‌سازی", available: true, count: -1 };
     }
     const cnt = Number(prod.available_stock || 0);
     if (cnt <= 0) {
@@ -247,7 +267,7 @@
 
     if (!filtered.length) {
       const empty = document.createElement("div");
-      empty.className = "glass-card rounded-3xl p-10 text-center text-sm text-slate-400 col-span-full";
+      empty.className = "glass-card p-10 text-center text-sm text-slate-400 col-span-full";
       empty.textContent = "محصولی با این فیلتر پیدا نشد.";
       grid.appendChild(empty);
       return;
@@ -256,70 +276,114 @@
     filtered.forEach((prod) => {
       const hex = /^#[0-9a-f]{6}$/i.test(prod.color_hex || "") ? prod.color_hex : "#3b82f6";
       const stock = getStockInfo(prod);
+      const baseIrt = Number(prod.price_irt || 0);
+      const sortedTiers = (prod.bulk_tiers || []).slice().sort((a, b) => a.min_qty - b.min_qty);
+      let maxDiscountPct = 0;
+      if (baseIrt > 0 && sortedTiers.length) {
+        const minTierIrt = Math.min(...sortedTiers.map((t) => Number(t.unit_price_irt || baseIrt)));
+        if (minTierIrt < baseIrt) {
+          maxDiscountPct = Math.round(((baseIrt - minTierIrt) / baseIrt) * 100);
+        }
+      }
+
       const card = document.createElement("article");
-      card.className = "glass-card rounded-3xl p-6 flex flex-col justify-between gap-5 relative overflow-hidden hover:translate-y-[-2px] transition duration-200";
-      card.style.borderTop = `3px solid ${hex}`;
+      card.className = "product-card";
+      card.style.setProperty("--accent", hex);
 
       const top = document.createElement("div");
-      top.className = "space-y-3";
+      top.className = "space-y-3.5 relative z-10";
 
-      const badgeRow = document.createElement("div");
-      badgeRow.className = "flex flex-wrap items-center justify-between gap-2";
+      const metaRow = document.createElement("div");
+      metaRow.className = "flex flex-wrap items-center justify-between gap-2";
 
-      const leftBadge = document.createElement("span");
-      leftBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold";
-      leftBadge.style.backgroundColor = `${hex}22`;
-      leftBadge.style.color = "#f8fafc";
-      leftBadge.style.border = `1px solid ${hex}55`;
-      leftBadge.textContent = `${prod.color_emoji || "🟢"} ${prod.delivery_type === "auto" ? "تحویل آنی" : "فعال‌سازی اختصاصی"}`;
+      const leftBadges = document.createElement("div");
+      leftBadges.className = "flex flex-wrap items-center gap-1.5";
+      if (prod.is_pinned) {
+        const pin = document.createElement("span");
+        pin.className = "pinned-ribbon";
+        pin.textContent = "🔥 پیشنهاد ویژه";
+        leftBadges.appendChild(pin);
+      }
+      if (maxDiscountPct > 0) {
+        const disc = document.createElement("span");
+        disc.className = "discount-badge";
+        disc.textContent = `تا ${toFaDigits(maxDiscountPct)}٪ تخفیف عمده`;
+        leftBadges.appendChild(disc);
+      }
 
-      const rightBadge = document.createElement("span");
-      rightBadge.className = stock.available
-        ? "px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[11px] font-bold"
-        : "px-2.5 py-1 rounded-full bg-red-500/15 border border-red-400/30 text-red-300 text-[11px] font-bold";
-      rightBadge.textContent = stock.text;
+      const stockBadge = document.createElement("span");
+      stockBadge.className = stock.available
+        ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-emerald-300 text-[11px] font-bold"
+        : "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-500/12 border border-red-400/30 text-red-300 text-[11px] font-bold";
+      if (stock.available) {
+        const dot = document.createElement("span");
+        dot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400";
+        stockBadge.appendChild(dot);
+      }
+      const stockTxt = document.createElement("span");
+      stockTxt.textContent = stock.text;
+      stockBadge.appendChild(stockTxt);
 
-      badgeRow.append(leftBadge, rightBadge);
+      metaRow.append(leftBadges, stockBadge);
 
+      const headerRow = document.createElement("div");
+      headerRow.className = "flex items-start gap-3";
+      const iconBox = document.createElement("div");
+      iconBox.className = "product-icon-box";
+      iconBox.textContent = resolveBrandEmblem(prod);
+
+      const titleCol = document.createElement("div");
+      titleCol.className = "min-w-0 flex-1";
       const title = document.createElement("h3");
-      title.className = "text-lg font-extrabold text-white leading-snug";
+      title.className = "text-base sm:text-lg font-black text-white leading-snug";
       title.textContent = prod.title;
+      const modeTag = document.createElement("div");
+      modeTag.className = "text-[11px] text-slate-400 mt-0.5 font-semibold";
+      modeTag.textContent = `${prod.color_emoji || "🟢"} ${prod.delivery_type === "auto" ? "تحویل خودکار آنی پس از پرداخت" : "فعال‌سازی اختصاصی روی اکانت شما"}`;
+      titleCol.append(title, modeTag);
+      headerRow.append(iconBox, titleCol);
 
       const desc = document.createElement("p");
       desc.className = "text-xs text-slate-300 leading-relaxed whitespace-pre-line line-clamp-3";
-      desc.textContent = prod.description || "تحویل سریع همراه با پشتیبانی کامل";
+      desc.textContent = prod.description || "فعال‌سازی تضمینی همراه با پشتیبانی کامل در طول دوره اشتراک";
 
-      top.append(badgeRow, title, desc);
+      top.append(metaRow, headerRow, desc);
 
-      if (prod.bulk_tiers && prod.bulk_tiers.length) {
-        const tiersWrap = document.createElement("div");
-        tiersWrap.className = "flex flex-wrap gap-1.5 pt-1";
-        prod.bulk_tiers.forEach((tier) => {
-          const pill = document.createElement("span");
-          pill.className = "px-2 py-0.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[10px] text-sky-300 font-semibold";
-          pill.textContent = `${toFaDigits(tier.min_qty)}+ عدد: ${formatIrt(tier.unit_price_irt)}`;
-          tiersWrap.appendChild(pill);
+      if (sortedTiers.length) {
+        const tierGrid = document.createElement("div");
+        tierGrid.className = "bulk-tier-grid";
+        sortedTiers.forEach((tier) => {
+          const cell = document.createElement("div");
+          cell.className = "bulk-tier-cell";
+          const qtyLbl = document.createElement("span");
+          qtyLbl.className = "text-slate-400 font-bold";
+          qtyLbl.textContent = `${toFaDigits(tier.min_qty)}+ عدد`;
+          const prLbl = document.createElement("span");
+          prLbl.className = "text-sky-300 font-extrabold";
+          prLbl.textContent = formatIrt(tier.unit_price_irt);
+          cell.append(qtyLbl, prLbl);
+          tierGrid.appendChild(cell);
         });
-        top.appendChild(tiersWrap);
+        top.appendChild(tierGrid);
       }
 
       const bottom = document.createElement("div");
-      bottom.className = "border-t border-slate-800/80 pt-4 space-y-3";
+      bottom.className = "border-t border-slate-800/80 pt-4 space-y-3.5 relative z-10";
 
       const priceRow = document.createElement("div");
-      priceRow.className = "flex items-center justify-between";
+      priceRow.className = "flex items-end justify-between gap-2";
 
       const priceBox = document.createElement("div");
       const priceLabel = document.createElement("div");
       priceLabel.className = "text-[11px] text-slate-400";
-      priceLabel.textContent = "قیمت پایه:";
+      priceLabel.textContent = "قیمت تک‌عدد:";
       const priceVal = document.createElement("div");
-      priceVal.className = "text-lg font-black text-emerald-400";
+      priceVal.className = "text-xl font-black text-emerald-400 tracking-tight";
       priceVal.textContent = formatIrt(prod.price_irt);
       priceBox.append(priceLabel, priceVal);
 
       const soldBadge = document.createElement("span");
-      soldBadge.className = "text-[11px] text-slate-400";
+      soldBadge.className = "text-[11px] px-2.5 py-1 rounded-xl bg-slate-900/90 border border-slate-800 text-slate-400 font-semibold";
       soldBadge.textContent = `فروش موفق: ${toFaDigits(prod.sold_count || 0)}`;
       priceRow.append(priceBox, soldBadge);
 
@@ -328,12 +392,17 @@
       buyBtn.disabled = !stock.available || state.maintenanceMode;
       buyBtn.className =
         stock.available && !state.maintenanceMode
-          ? "w-full py-2.5 rounded-2xl text-white font-extrabold text-xs transition shadow-lg hover:brightness-110"
-          : "w-full py-2.5 rounded-2xl bg-slate-800 text-slate-500 font-bold text-xs cursor-not-allowed";
+          ? "w-full py-3 rounded-2xl text-white font-extrabold text-xs sm:text-sm transition shadow-lg hover:brightness-110 active:scale-[0.99]"
+          : "w-full py-3 rounded-2xl bg-slate-800 text-slate-500 font-bold text-xs cursor-not-allowed";
       if (stock.available && !state.maintenanceMode) {
         buyBtn.style.background = `linear-gradient(135deg, ${hex}, #2563eb)`;
+        buyBtn.style.boxShadow = `0 12px 26px -10px ${hex}`;
       }
-      buyBtn.textContent = state.maintenanceMode ? "فروشگاه در حال بروزرسانی" : stock.available ? "مشاهده و خرید محصول" : "ناموجود";
+      buyBtn.textContent = state.maintenanceMode
+        ? "فروشگاه در حال بروزرسانی"
+        : stock.available
+          ? "انتخاب پلن و خرید ←"
+          : "ناموجود";
       buyBtn.addEventListener("click", () => openPurchaseModal(prod));
 
       bottom.append(priceRow, buyBtn);
@@ -374,7 +443,7 @@
       prod.bulk_tiers.forEach((tier) => {
         const chip = document.createElement("span");
         chip.className = "px-2.5 py-1 rounded-xl bg-slate-900 border border-slate-700 text-[11px] text-sky-200 font-bold";
-        chip.textContent = `${toFaDigits(tier.min_qty)} عدد به بالا ← هر عدد ${formatIrt(tier.unit_price_irt)}`;
+        chip.textContent = `${toFaDigits(tier.min_qty)}+ عدد ← ${formatIrt(tier.unit_price_irt)}`;
         bulkTiers.appendChild(chip);
       });
       bulkBox.classList.remove("hidden");
@@ -389,7 +458,8 @@
     uniqueChips.forEach((qVal) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-200";
+      btn.dataset.qtyChip = String(qVal);
+      btn.className = "px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-200 transition";
       btn.textContent = `${toFaDigits(qVal)} عدد`;
       btn.addEventListener("click", () => {
         state.selectedQty = qVal;
@@ -428,11 +498,28 @@
     if (!prod) return;
     const qty = Math.max(1, Math.min(1000, parseInt(state.selectedQty || 1, 10) || 1));
     state.selectedQty = qty;
+    const baseIrt = Number(prod.price_irt || 0);
     const unitIrt = computeEffectiveUnitIrt(prod, qty);
     const totalIrt = unitIrt * qty;
+    const totalSavings = Math.max(0, (baseIrt - unitIrt) * qty);
 
     document.getElementById("modal-unit-price").textContent = formatIrt(unitIrt);
     document.getElementById("modal-total-price").textContent = formatIrt(totalIrt);
+
+    document.querySelectorAll("#modal-qty-chips button").forEach((btn) => {
+      const chipVal = Number(btn.dataset.qtyChip || 0);
+      btn.classList.toggle("quick-chip-active", chipVal === qty);
+    });
+
+    const savingsBadge = document.getElementById("modal-savings-badge");
+    if (savingsBadge) {
+      if (totalSavings > 0) {
+        savingsBadge.textContent = `🎉 سود شما از تخفیف خرید عمده: ${formatIrt(totalSavings)}`;
+        savingsBadge.classList.remove("hidden");
+      } else {
+        savingsBadge.classList.add("hidden");
+      }
+    }
 
     const shortfallBox = document.getElementById("modal-shortfall-box");
     const shortfallText = document.getElementById("modal-shortfall-text");
@@ -443,8 +530,10 @@
         const deficit = Math.ceil(totalIrt - bal);
         shortfallText.textContent = `موجودی فعلی شما ${formatIrt(bal)} است. برای تکمیل خرید حداقل ${formatIrt(deficit)} شارژ نیاز دارید.`;
         topupBtn.onclick = () => {
-          document.getElementById("purchase-modal").classList.add("hidden");
-          document.getElementById("deposit-amount-input").value = String(deficit);
+          closePurchaseModal();
+          const depInput = document.getElementById("deposit-amount-input");
+          depInput.value = String(deficit);
+          updateDepositAmountPreview();
           switchTab("deposit");
         };
         shortfallBox.classList.remove("hidden");
@@ -454,6 +543,21 @@
     } else {
       shortfallBox.classList.add("hidden");
     }
+  }
+
+  function updateDepositAmountPreview() {
+    const input = document.getElementById("deposit-amount-input");
+    const preview = document.getElementById("deposit-amount-preview");
+    if (!input || !preview) return;
+    const clean = toEnDigits(input.value);
+    if (!clean) {
+      preview.textContent = "";
+    } else {
+      preview.textContent = `مبلغ واردشده: ${formatIrt(clean)}`;
+    }
+    document.querySelectorAll(".quick-irt-btn").forEach((btn) => {
+      btn.classList.toggle("quick-chip-active", btn.dataset.quickIrt === clean);
+    });
   }
 
   function renderCardMethods() {
@@ -478,42 +582,51 @@
       select.appendChild(opt);
 
       const box = document.createElement("div");
-      box.className = "rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-blue-950/60 border border-blue-500/30 p-5 space-y-3";
+      box.className = "bank-card-visual space-y-4";
 
       const head = document.createElement("div");
-      head.className = "flex items-center justify-between";
-      const bankTitle = document.createElement("span");
-      bankTitle.className = "text-sm font-extrabold text-white";
-      bankTitle.textContent = `${m.title}${m.bank_name ? ` • ${m.bank_name}` : ""}`;
-      const minBadge = document.createElement("span");
-      minBadge.className = "text-[11px] px-2.5 py-0.5 rounded-full bg-slate-950/80 border border-slate-700 text-slate-300";
-      minBadge.textContent = `حداقل واریز: ${formatIrt(m.min_deposit_irt)}`;
-      head.append(bankTitle, minBadge);
+      head.className = "flex items-center justify-between gap-2";
+      const bankTitle = document.createElement("div");
+      bankTitle.className = "text-sm font-black text-white";
+      bankTitle.textContent = m.bank_name || m.title;
+      const chip = document.createElement("div");
+      chip.className = "emv-chip";
+      head.append(bankTitle, chip);
 
-      const cardRow = document.createElement("div");
-      cardRow.className = "rounded-xl bg-slate-950/90 border border-slate-800 px-4 py-3 flex items-center justify-between gap-3";
+      const digitsWrap = document.createElement("div");
+      digitsWrap.className = "rounded-2xl bg-slate-950/55 border border-white/10 px-4 py-3 flex items-center justify-between gap-3";
       const numEl = document.createElement("span");
-      numEl.className = "ltr-num font-mono text-base sm:text-lg font-black text-sky-300 tracking-wider";
+      numEl.className = "ltr-num bank-card-digits";
       numEl.textContent = formatCardNumber(m.card_number);
 
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
-      copyBtn.className = "px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/35 border border-blue-400/40 text-blue-200 text-[11px] font-bold shrink-0";
-      copyBtn.textContent = "کپی شماره کارت";
+      copyBtn.className = "px-3 py-1.5 rounded-xl bg-sky-500/25 hover:bg-sky-500/40 border border-sky-300/40 text-sky-100 text-[11px] font-extrabold shrink-0 transition";
+      copyBtn.textContent = "کپی کارت";
       copyBtn.addEventListener("click", () => {
         navigator.clipboard?.writeText(String(m.card_number || "").replace(/\s+/g, ""));
-        showToast("شماره کارت کپی شد", "success");
+        copyBtn.textContent = "✓ کپی شد";
+        showToast("شماره کارت در حافظه کپی شد", "success");
+        setTimeout(() => {
+          copyBtn.textContent = "کپی کارت";
+        }, 2000);
       });
-      cardRow.append(numEl, copyBtn);
+      digitsWrap.append(numEl, copyBtn);
 
-      const holder = document.createElement("div");
-      holder.className = "text-xs text-slate-300";
+      const foot = document.createElement("div");
+      foot.className = "flex flex-wrap items-center justify-between gap-2 text-xs";
+      const holder = document.createElement("span");
+      holder.className = "text-slate-100 font-bold";
       holder.textContent = `به نام: ${m.cardholder_name || "-"}`;
+      const minBadge = document.createElement("span");
+      minBadge.className = "text-[11px] px-2.5 py-0.5 rounded-full bg-slate-950/60 border border-white/15 text-sky-200";
+      minBadge.textContent = `حداقل: ${formatIrt(m.min_deposit_irt)}`;
+      foot.append(holder, minBadge);
 
-      box.append(head, cardRow, holder);
+      box.append(head, digitsWrap, foot);
       if (m.instructions) {
         const inst = document.createElement("div");
-        inst.className = "text-[11px] text-slate-400 leading-relaxed whitespace-pre-line";
+        inst.className = "text-[11px] text-sky-100/80 leading-relaxed whitespace-pre-line border-t border-white/10 pt-2.5";
         inst.textContent = m.instructions;
         box.appendChild(inst);
       }
@@ -559,7 +672,6 @@
       tgStatus.textContent = "تلگرام هنوز متصل نشده است";
     }
 
-    // Card Deposits History
     const depHost = document.getElementById("user-deposits-list");
     depHost.innerHTML = "";
     if (!data.payments.length) {
@@ -567,12 +679,12 @@
     } else {
       data.payments.forEach((p) => {
         const row = document.createElement("div");
-        row.className = "rounded-2xl bg-slate-950/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3";
+        row.className = "inset-panel p-4 flex flex-wrap items-center justify-between gap-3";
         const info = document.createElement("div");
         info.className = "space-y-1";
         const title = document.createElement("div");
         title.className = "font-bold text-slate-100";
-        title.textContent = `واریز #${p.id} — ${formatIrt(p.amount_irt)}`;
+        title.textContent = `واریز #${toFaDigits(p.id)} — ${formatIrt(p.amount_irt)}`;
         const meta = document.createElement("div");
         meta.className = "text-[11px] text-slate-400";
         meta.textContent = `کد پیگیری: ${p.authority_track_id || "-"} • ${formatDate(p.created_at)}`;
@@ -588,7 +700,6 @@
       });
     }
 
-    // Orders List
     const ordersHost = document.getElementById("user-orders-list");
     ordersHost.innerHTML = "";
     if (!data.orders.length) {
@@ -601,7 +712,7 @@
       data.orders.forEach((o) => {
         const prod = prodById[o.product_id];
         const card = document.createElement("div");
-        card.className = "rounded-2xl bg-slate-950/80 border border-slate-800 p-4 space-y-3";
+        card.className = "inset-panel p-4 space-y-3";
 
         const head = document.createElement("div");
         head.className = "flex flex-wrap items-center justify-between gap-2";
@@ -622,14 +733,14 @@
           o.items.forEach((item, idx) => {
             if (!item.decrypted_payload) return;
             const itemRow = document.createElement("div");
-            itemRow.className = "rounded-xl bg-emerald-950/35 border border-emerald-500/30 p-3 flex items-center justify-between gap-3";
+            itemRow.className = "rounded-xl bg-emerald-950/40 border border-emerald-500/35 p-3 flex items-center justify-between gap-3";
             const pre = document.createElement("pre");
-            pre.className = "text-xs font-mono text-emerald-200 whitespace-pre-wrap break-all ltr-num";
+            pre.className = "text-xs font-mono text-emerald-200 whitespace-pre-wrap break-all ltr-num m-0";
             pre.textContent = item.decrypted_payload;
             const copyBtn = document.createElement("button");
             copyBtn.type = "button";
             copyBtn.className = "px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 text-[11px] font-bold shrink-0";
-            copyBtn.textContent = `کپی #${idx + 1}`;
+            copyBtn.textContent = `کپی #${toFaDigits(idx + 1)}`;
             copyBtn.addEventListener("click", () => {
               navigator.clipboard?.writeText(item.decrypted_payload);
               showToast("اطلاعات اکانت کپی شد", "success");
@@ -661,10 +772,10 @@
           input.type = "text";
           input.required = true;
           input.placeholder = "اطلاعات فعال‌سازی را وارد کنید...";
-          input.className = "flex-1 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white";
+          input.className = "field-input flex-1";
           const btn = document.createElement("button");
           btn.type = "submit";
-          btn.className = "px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold";
+          btn.className = "btn-primary py-2 px-4";
           btn.textContent = "ارسال";
           form.append(input, btn);
           form.addEventListener("submit", async (e) => {
@@ -688,7 +799,6 @@
       });
     }
 
-    // Wallet Ledger
     const ledgerHost = document.getElementById("user-ledger-list");
     ledgerHost.innerHTML = "";
     if (!data.wallet_ledger.length) {
@@ -696,7 +806,7 @@
     } else {
       data.wallet_ledger.forEach((entry) => {
         const row = document.createElement("div");
-        row.className = "rounded-xl bg-slate-950/70 border border-slate-800/80 px-3.5 py-2.5 flex items-center justify-between gap-2";
+        row.className = "inset-panel px-3.5 py-2.5 flex items-center justify-between gap-2";
         const left = document.createElement("span");
         left.className = "text-slate-300";
         left.textContent = `${entry.reference_type} ${entry.note ? `(${entry.note})` : ""} • ${formatDate(entry.created_at)}`;
@@ -709,7 +819,6 @@
       });
     }
 
-    // Support Tickets
     const tHost = document.getElementById("user-tickets-list");
     tHost.innerHTML = "";
     if (!data.tickets.length) {
@@ -720,7 +829,7 @@
     } else {
       data.tickets.forEach((t) => {
         const card = document.createElement("div");
-        card.className = "rounded-2xl bg-slate-950/80 border border-slate-800 p-4 space-y-3";
+        card.className = "inset-panel p-4 space-y-3";
 
         const head = document.createElement("div");
         head.className = "flex items-center justify-between gap-2";
@@ -736,7 +845,7 @@
           const isAdmin = m.sender_role === "admin";
           const bubble = document.createElement("div");
           bubble.className = isAdmin
-            ? "rounded-xl bg-blue-950/50 border border-blue-500/35 px-3 py-2 text-xs text-blue-100"
+            ? "rounded-xl bg-blue-950/55 border border-blue-500/35 px-3 py-2 text-xs text-blue-100"
             : "rounded-xl bg-slate-900 border border-slate-800 px-3 py-2 text-xs text-slate-200";
           const sender = document.createElement("div");
           sender.className = "text-[10px] font-bold opacity-75 mb-0.5";
@@ -756,10 +865,10 @@
           inp.type = "text";
           inp.required = true;
           inp.placeholder = "پاسخ خود را بنویسید...";
-          inp.className = "flex-1 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white";
+          inp.className = "field-input flex-1";
           const btn = document.createElement("button");
           btn.type = "submit";
-          btn.className = "px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold";
+          btn.className = "btn-primary py-2 px-4";
           btn.textContent = "ارسال پاسخ";
           replyForm.append(inp, btn);
           replyForm.addEventListener("submit", async (e) => {
@@ -782,6 +891,29 @@
         tHost.appendChild(card);
       });
     }
+  }
+
+  function updateReceiptPreview(file) {
+    const box = document.getElementById("receipt-preview-box");
+    const img = document.getElementById("receipt-preview-img");
+    const nameEl = document.getElementById("receipt-preview-name");
+    if (!box || !img || !nameEl) return;
+    if (!file) {
+      box.classList.add("hidden");
+      img.removeAttribute("src");
+      nameEl.textContent = "";
+      return;
+    }
+    const sizeKb = Math.max(1, Math.round(file.size / 1024));
+    nameEl.textContent = `${file.name} (${toFaDigits(sizeKb)} کیلوبایت)`;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        img.src = reader.result;
+      }
+      box.classList.remove("hidden");
+    };
+    reader.readAsDataURL(file);
   }
 
   async function loadBootstrap() {
@@ -829,14 +961,14 @@
       state.user = null;
       state.meData = null;
       renderHeaderAuth();
-      showToast("با موفقیت خارج شدید", "info");
+      showToast("با موفقیت از حساب خارج شدید", "info");
     } catch (err) {
       showToast(err.message, "error");
     }
   }
 
   function wireEvents() {
-    document.querySelectorAll(".nav-tab-btn, .nav-tab-jump").forEach((btn) => {
+    document.querySelectorAll(".nav-tab-btn, .mobile-nav-btn, .nav-tab-jump").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
     document.getElementById("brand-home-btn")?.addEventListener("click", () => switchTab("shop"));
@@ -845,16 +977,27 @@
       btn.addEventListener("click", () => openAuthModal("login"));
     });
     document.getElementById("close-auth-modal")?.addEventListener("click", closeAuthModal);
+    document.getElementById("close-purchase-modal")?.addEventListener("click", closePurchaseModal);
     document.getElementById("auth-switch-login")?.addEventListener("click", () => setAuthMode("login"));
     document.getElementById("auth-switch-register")?.addEventListener("click", () => setAuthMode("register"));
+
+    // Backdrop click & Escape key to close modals cleanly
+    document.getElementById("purchase-modal")?.addEventListener("click", (e) => {
+      if (e.target.id === "purchase-modal") closePurchaseModal();
+    });
+    document.getElementById("auth-modal")?.addEventListener("click", (e) => {
+      if (e.target.id === "auth-modal") closeAuthModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closePurchaseModal();
+        closeAuthModal();
+      }
+    });
 
     document.getElementById("catalog-search")?.addEventListener("input", (e) => {
       state.searchQuery = e.target.value || "";
       renderProductsGrid();
-    });
-
-    document.getElementById("close-purchase-modal")?.addEventListener("click", () => {
-      document.getElementById("purchase-modal").classList.add("hidden");
     });
 
     document.getElementById("qty-dec-btn")?.addEventListener("click", () => {
@@ -894,7 +1037,7 @@
           }),
         });
         state.user = res.user;
-        document.getElementById("purchase-modal").classList.add("hidden");
+        closePurchaseModal();
         showToast(`سفارش ${res.order.order_number} با موفقیت ثبت شد!`, "success");
         await loadBootstrap();
         switchTab("orders");
@@ -950,10 +1093,42 @@
       }
     });
 
+    // Deposit amount live preview + quick chips
+    const depInput = document.getElementById("deposit-amount-input");
+    depInput?.addEventListener("input", updateDepositAmountPreview);
     document.querySelectorAll(".quick-irt-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.getElementById("deposit-amount-input").value = btn.dataset.quickIrt || "";
+        if (depInput) {
+          depInput.value = btn.dataset.quickIrt || "";
+          updateDepositAmountPreview();
+        }
       });
+    });
+
+    // Receipt drag & drop + preview
+    const dropzone = document.getElementById("deposit-dropzone");
+    const fileInput = document.getElementById("deposit-file-input");
+    dropzone?.addEventListener("click", () => fileInput?.click());
+    dropzone?.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("is-dragover");
+    });
+    dropzone?.addEventListener("dragleave", () => dropzone.classList.remove("is-dragover"));
+    dropzone?.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("is-dragover");
+      const files = e.dataTransfer?.files;
+      if (files && files.length && fileInput) {
+        fileInput.files = files;
+        updateReceiptPreview(files[0]);
+      }
+    });
+    fileInput?.addEventListener("change", () => {
+      updateReceiptPreview(fileInput.files?.[0] || null);
+    });
+    document.getElementById("receipt-clear-btn")?.addEventListener("click", () => {
+      if (fileInput) fileInput.value = "";
+      updateReceiptPreview(null);
     });
 
     document.getElementById("card-deposit-form")?.addEventListener("submit", async (e) => {
@@ -971,6 +1146,8 @@
           body: formData,
         });
         e.target.reset();
+        updateDepositAmountPreview();
+        updateReceiptPreview(null);
         showToast(`فیش #${res.payment.id} ثبت شد و جهت تایید برای ادمین ارسال گردید`, "success");
         await loadMeData();
       } catch (err) {

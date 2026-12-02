@@ -4,174 +4,171 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
+  <meta name="theme-color" content="#040711">
   <title>{{ app_name }} — خرید اکانت‌های هوش مصنوعی</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css" rel="stylesheet">
+  <link rel="stylesheet" href="/static/storefront.css">
+  <script src="https://cdn.tailwindcss.com" defer></script>
   <script>
-    tailwind.config = {
+    window.tailwind = window.tailwind || {};
+    window.tailwind.config = {
       theme: {
         extend: {
           fontFamily: {
-            sans: ['Vazirmatn', 'IRANSansX', 'Tahoma', 'ui-sans-serif', 'system-ui'],
+            sans: ['Vazirmatn', 'IRANSansX', 'Segoe UI', 'Tahoma', 'ui-sans-serif', 'system-ui'],
           },
         },
       },
     };
   </script>
-  <style>
-    :root {
-      --bg-base: #060914;
-      --bg-panel: rgba(15, 23, 42, 0.78);
-      --border-panel: rgba(148, 163, 184, 0.16);
-    }
-    body {
-      background:
-        radial-gradient(circle at 88% 8%, rgba(56, 189, 248, 0.14), transparent 36%),
-        radial-gradient(circle at 10% 18%, rgba(168, 85, 247, 0.14), transparent 38%),
-        radial-gradient(circle at 50% 95%, rgba(16, 185, 129, 0.10), transparent 40%),
-        var(--bg-base);
-      color: #f1f5f9;
-      min-height: 100vh;
-    }
-    .glass-card {
-      background: var(--bg-panel);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid var(--border-panel);
-    }
-    .ltr-num {
-      direction: ltr;
-      unicode-bidi: isolate;
-    }
-    .tab-btn-active {
-      background: linear-gradient(135deg, rgba(59, 130, 246, 0.9), rgba(99, 102, 241, 0.9));
-      color: #ffffff;
-      border-color: rgba(147, 197, 253, 0.45);
-      box-shadow: 0 8px 24px -6px rgba(59, 130, 246, 0.45);
-    }
-    @keyframes fadeSlideUp {
-      from { opacity: 0; transform: translateY(8px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    .animate-in {
-      animation: fadeSlideUp 0.22s ease-out;
-    }
-  </style>
 </head>
 <body class="font-sans antialiased selection:bg-blue-500/30 selection:text-white">
-  <!-- Sticky Top Navigation -->
-  <header class="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-xl">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3">
-        <button id="brand-home-btn" type="button" class="flex items-center gap-2.5 text-right group">
-          <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-blue-500 via-indigo-500 to-purple-600 flex items-center justify-center text-xl shadow-lg shadow-blue-500/25">
-            🤖
-          </div>
-          <div>
-            <div class="text-sm sm:text-base font-extrabold tracking-tight text-white group-hover:text-blue-300 transition">
-              {{ app_name }}
-            </div>
-            <div class="text-[11px] text-slate-400">تحویل آنی و فعال‌سازی اختصاصی اشتراک‌های هوش مصنوعی</div>
-          </div>
-        </button>
-      </div>
+  <div class="ambient-backdrop" aria-hidden="true"></div>
+  <div class="ambient-grid" aria-hidden="true"></div>
 
-      <!-- Core Navigation Pills (strict parity with shop bot menu) -->
-      <nav class="flex items-center gap-1.5 overflow-x-auto py-1 max-w-full" aria-label="منوی فروشگاه">
-        <button data-tab="shop" type="button" class="nav-tab-btn tab-btn-active whitespace-nowrap px-3.5 py-2 rounded-xl border border-slate-800 text-xs font-bold transition">
-          🛍 فروشگاه
+  <!-- Sticky Glass Header -->
+  <header class="site-header">
+    <div class="container-shell header-inner">
+      <button id="brand-home-btn" type="button" class="brand-btn">
+        <div class="brand-mark">✨</div>
+        <div>
+          <div class="brand-title">{{ app_name }}</div>
+          <div class="brand-sub">اشتراک‌های اورجینال Gemini و ChatGPT با پرداخت تومانی</div>
+        </div>
+      </button>
+
+      <!-- Desktop Segmented Navigation (strict parity with shop bot core sections) -->
+      <nav class="desktop-nav" aria-label="منوی اصلی فروشگاه">
+        <button data-tab="shop" type="button" class="nav-tab-btn tab-btn-active">
+          🛍 ویترین اشتراک‌ها
         </button>
-        <button data-tab="deposit" type="button" class="nav-tab-btn whitespace-nowrap px-3.5 py-2 rounded-xl border border-slate-800 bg-slate-900/80 hover:bg-slate-800 text-slate-300 text-xs font-bold transition">
+        <button data-tab="deposit" type="button" class="nav-tab-btn">
           💳 شارژ کارت‌به‌کارت
         </button>
-        <button data-tab="orders" type="button" class="nav-tab-btn whitespace-nowrap px-3.5 py-2 rounded-xl border border-slate-800 bg-slate-900/80 hover:bg-slate-800 text-slate-300 text-xs font-bold transition">
+        <button data-tab="orders" type="button" class="nav-tab-btn">
           📦 سفارش‌ها و کیف پول
         </button>
-        <button data-tab="support" type="button" class="nav-tab-btn whitespace-nowrap px-3.5 py-2 rounded-xl border border-slate-800 bg-slate-900/80 hover:bg-slate-800 text-slate-300 text-xs font-bold transition">
-          🎫 پشتیبانی
+        <button data-tab="support" type="button" class="nav-tab-btn">
+          🎫 پشتیبانی آنلاین
         </button>
       </nav>
 
-      <!-- Account Status / Auth Actions -->
+      <!-- Account Status / Auth Controls -->
       <div id="header-auth-area" class="flex items-center gap-2">
-        <button id="open-auth-btn" type="button" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-extrabold text-xs shadow-lg shadow-emerald-500/20 transition">
+        <button id="open-auth-btn" type="button" class="btn-emerald">
           ورود / ثبت‌نام
         </button>
       </div>
     </div>
   </header>
 
-  <!-- Maintenance Banner (hidden unless enabled) -->
-  <div id="maintenance-banner" class="hidden max-w-7xl mx-auto px-4 sm:px-6 mt-4">
-    <div class="rounded-2xl bg-amber-950/60 border border-amber-500/40 px-4 py-3 text-xs sm:text-sm text-amber-200 flex items-center gap-2">
+  <!-- Maintenance Banner (hidden unless enabled in CMS) -->
+  <div id="maintenance-banner" class="hidden container-shell mt-4">
+    <div class="rounded-2xl bg-amber-950/70 border border-amber-500/45 px-4 py-3 text-xs sm:text-sm text-amber-200 flex items-center gap-2">
       <span>⚠️</span>
       <span>فروشگاه موقتاً در حالت بروزرسانی قرار دارد. امکان ثبت سفارش جدید پس از پایان بروزرسانی فعال می‌شود.</span>
     </div>
   </div>
 
-  <!-- Global Toast / Alert Host -->
-  <div id="toast-container" class="fixed bottom-5 left-5 z-50 flex flex-col gap-2 max-w-sm"></div>
+  <!-- Global Toast Container -->
+  <div id="toast-container" class="fixed bottom-20 md:bottom-6 left-4 sm:left-6 z-50 flex flex-col gap-2 max-w-sm"></div>
 
-  <!-- Main Content -->
-  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8">
+  <!-- Main SPA Content -->
+  <main class="container-shell py-6 sm:py-8 space-y-8">
     <!-- TAB 1: SHOP CATALOG -->
     <section id="tab-shop" class="tab-panel space-y-6 animate-in">
-      <!-- Hero Banner -->
-      <div class="glass-card rounded-3xl p-6 sm:p-8 relative overflow-hidden">
-        <div class="absolute -top-24 -left-24 w-64 h-64 bg-blue-600/15 rounded-full blur-3xl pointer-events-none"></div>
-        <div class="absolute -bottom-24 -right-24 w-64 h-64 bg-purple-600/15 rounded-full blur-3xl pointer-events-none"></div>
-        <div class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div class="space-y-3 max-w-2xl">
-            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/15 border border-blue-400/30 text-blue-200 text-xs font-semibold">
-              <span>⚡</span>
-              <span>خرید مستقیم با تومان و کارت‌به‌کارت بانکی</span>
+      <!-- Luxury Split Hero -->
+      <div class="glass-card hero-card">
+        <div class="hero-orb-1" aria-hidden="true"></div>
+        <div class="hero-orb-2" aria-hidden="true"></div>
+        <div class="hero-grid">
+          <div>
+            <div class="live-status-pill">
+              <span class="pulse-dot"></span>
+              <span>فروش و پشتیبانی فعال • پرداخت مستقیم تومانی</span>
             </div>
-            <h1 class="text-2xl sm:text-3xl font-black text-white leading-tight">
-              خرید اکانت‌های <span class="text-transparent bg-clip-text bg-gradient-to-l from-sky-400 via-blue-400 to-purple-400">هوش مصنوعی</span> با تضمین کیفیت
+            <h1 class="hero-title">
+              خرید سریع اکانت‌های <span class="gradient-text">هوش مصنوعی پریمیوم</span> با تضمین کیفیت
             </h1>
-            <p class="text-sm text-slate-300 leading-relaxed">
-              اکانت‌های Gemini و ChatGPT Plus با قیمت شفاف تومانی، تخفیف پلکانی برای خرید عمده، پیگیری آنی سفارش‌ها و اتصال اختیاری به ربات تلگرام
+            <p class="hero-desc">
+              اشتراک‌های Gemini Pro و ChatGPT Plus با قیمت شفاف تومانی، تخفیف خودکار پلکانی برای خرید تعداد (بالک)، شارژ آسان از طریق کارت‌به‌کارت بانکی و امکان اتصال اختیاری به ربات تلگرام
               {% if bot_username %}
               <a href="https://t.me/{{ bot_username }}" target="_blank" rel="noopener noreferrer" class="text-sky-300 hover:text-sky-200 underline ltr-num">@{{ bot_username }}</a>
               {% endif %}
             </p>
+            <div class="hero-cta-row">
+              <a href="#catalog-section" class="btn-primary">
+                مشاهده پلن‌ها و قیمت‌ها ↓
+              </a>
+              <button data-tab="deposit" type="button" class="nav-tab-jump btn-ghost">
+                💳 شارژ کیف پول کارت‌به‌کارت
+              </button>
+            </div>
+            <div class="trust-strip">
+              <span class="trust-chip">✅ تحویل سریع و تضمینی</span>
+              <span class="trust-chip">🏷 تخفیف پلکانی خرید عمده</span>
+              <span class="trust-chip">🔒 کیف پول یکپارچه با ربات</span>
+              <span class="trust-chip">💬 پشتیبانی تیکتی دوطرفه</span>
+            </div>
           </div>
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 shrink-0">
-            <div class="rounded-2xl bg-slate-950/70 border border-slate-800 px-4 py-3 text-center">
-              <div class="text-xs text-slate-400">واحد پرداخت</div>
-              <div class="text-sm font-extrabold text-emerald-400 mt-1">تومان (IRT)</div>
+
+          <!-- 3-Step Buying Journey -->
+          <div class="journey-card">
+            <div class="text-xs font-extrabold text-sky-300 flex items-center justify-between">
+              <span>⚡ راهنمای خرید در ۳ گام ساده</span>
+              <span class="text-[11px] text-slate-400 font-normal">کمتر از ۲ دقیقه</span>
             </div>
-            <div class="rounded-2xl bg-slate-950/70 border border-slate-800 px-4 py-3 text-center">
-              <div class="text-xs text-slate-400">روش شارژ</div>
-              <div class="text-sm font-extrabold text-sky-300 mt-1">کارت‌به‌کارت</div>
+            <div class="journey-step">
+              <span class="journey-num">۱</span>
+              <div>
+                <div class="text-xs font-extrabold text-white">ساخت حساب با ایمیل</div>
+                <div class="text-[11px] text-slate-400 mt-0.5">بدون نیاز به تلگرام ثبت‌نام کنید (یا هر زمان خواستید به ربات وصل شوید).</div>
+              </div>
             </div>
-            <div class="col-span-2 sm:col-span-1 rounded-2xl bg-slate-950/70 border border-slate-800 px-4 py-3 text-center">
-              <div class="text-xs text-slate-400">پشتیبانی</div>
-              <div class="text-sm font-extrabold text-purple-300 mt-1">تیکت دوطرفه</div>
+            <div class="journey-step">
+              <span class="journey-num">۲</span>
+              <div>
+                <div class="text-xs font-extrabold text-white">شارژ تومانی کارت‌به‌کارت</div>
+                <div class="text-[11px] text-slate-400 mt-0.5">مبلغ را به کارت بانکی واریز و رسید را ارسال کنید تا کیف پول شارژ شود.</div>
+              </div>
+            </div>
+            <div class="journey-step">
+              <span class="journey-num">۳</span>
+              <div>
+                <div class="text-xs font-extrabold text-white">تحویل آنی یا فعال‌سازی اختصاصی</div>
+                <div class="text-[11px] text-slate-400 mt-0.5">جزئیات سفارش و اطلاعات اکانت بلافاصله در بخش «سفارش‌ها» قابل مشاهده است.</div>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Category Color Filter Pills -->
-      <div class="flex flex-wrap items-center justify-between gap-3">
+      <!-- Filter & Search Bar -->
+      <div id="catalog-section" class="filter-toolbar pt-1">
         <div id="category-filters" class="flex flex-wrap items-center gap-2"></div>
-        <div class="relative w-full sm:w-64">
+        <div class="search-box">
+          <span class="search-icon" aria-hidden="true">🔍</span>
           <input
             id="catalog-search"
             type="search"
-            placeholder="جستجوی محصول..."
-            class="w-full rounded-2xl bg-slate-900/90 border border-slate-800 px-4 py-2 text-xs text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+            placeholder="جستجوی اشتراک (مثلاً Gemini یا ChatGPT)..."
+            class="search-input"
           >
         </div>
       </div>
 
-      <!-- Product Grid -->
-      <div id="products-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-        <div class="glass-card rounded-3xl p-8 text-center text-sm text-slate-400 col-span-full">
-          در حال بارگذاری محصولات فروشگاه...
+      <!-- Product Cards Grid -->
+      <div id="products-grid" class="products-grid">
+        <div class="glass-card p-6 space-y-4">
+          <div class="h-6 w-2/3 rounded-xl skeleton-shimmer"></div>
+          <div class="h-14 w-full rounded-xl skeleton-shimmer"></div>
+          <div class="h-10 w-full rounded-xl skeleton-shimmer"></div>
+        </div>
+        <div class="glass-card p-6 space-y-4">
+          <div class="h-6 w-2/3 rounded-xl skeleton-shimmer"></div>
+          <div class="h-14 w-full rounded-xl skeleton-shimmer"></div>
+          <div class="h-10 w-full rounded-xl skeleton-shimmer"></div>
         </div>
       </div>
     </section>
@@ -179,12 +176,14 @@
     <!-- TAB 2: CARD-TO-CARD DEPOSIT -->
     <section id="tab-deposit" class="tab-panel hidden space-y-6 animate-in">
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <!-- Bank Card Display -->
+        <!-- Metallic Iranian Bank Card Display -->
         <div class="lg:col-span-5 space-y-4">
-          <div class="glass-card rounded-3xl p-6 space-y-4">
+          <div class="glass-card p-6 space-y-4">
             <div>
               <h2 class="text-lg font-extrabold text-white">💳 شماره کارت بانکی جهت واریز</h2>
-              <p class="text-xs text-slate-400 mt-1">مبلغ موردنظر را کارت‌به‌کارت کرده و تصویر رسید یا کد پیگیری را در فرم روبه‌رو ثبت کنید.</p>
+              <p class="text-xs text-slate-400 mt-1 leading-relaxed">
+                مبلغ دلخواه را از طریق اپلیکیشن بانکی خود به شماره کارت زیر واریز کرده و تصویر فیش یا کد پیگیری را ثبت کنید.
+              </p>
             </div>
             <div id="card-methods-list" class="space-y-4"></div>
           </div>
@@ -192,27 +191,30 @@
 
         <!-- Card-to-Card Receipt Form -->
         <div class="lg:col-span-7">
-          <div class="glass-card rounded-3xl p-6 space-y-5">
-            <div class="flex items-center justify-between gap-2">
-              <h2 class="text-lg font-extrabold text-white">🧾 ثبت فیش واریز کارت‌به‌کارت</h2>
-              <span class="text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300">بررسی سریع توسط ادمین</span>
+          <div class="glass-card p-6 space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-lg font-extrabold text-white">🧾 ثبت رسید واریز کارت‌به‌کارت</h2>
+                <p class="text-xs text-slate-400 mt-0.5">بلافاصله پس از تایید ادمین، موجودی تومانی شما شارژ می‌شود.</p>
+              </div>
+              <span class="discount-badge">⚡ تایید سریع</span>
             </div>
 
-            <div id="deposit-auth-warning" class="hidden rounded-2xl bg-blue-950/50 border border-blue-500/40 p-4 text-xs text-blue-100 flex flex-wrap items-center justify-between gap-3">
+            <div id="deposit-auth-warning" class="hidden rounded-2xl bg-blue-950/60 border border-blue-500/40 p-4 text-xs text-blue-100 flex flex-wrap items-center justify-between gap-3">
               <span>برای ثبت فیش واریزی و شارژ کیف پول، ابتدا وارد حساب خود شوید یا ثبت‌نام کنید.</span>
-              <button type="button" class="open-auth-trigger px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold">
+              <button type="button" class="open-auth-trigger btn-primary">
                 ورود / ثبت‌نام
               </button>
             </div>
 
             <form id="card-deposit-form" class="space-y-4">
               <div>
-                <label class="block text-xs font-semibold text-slate-300 mb-1.5">کارت مقصد</label>
-                <select id="deposit-method-select" name="fiat_method_id" class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:border-blue-500 focus:outline-none"></select>
+                <label class="block text-xs font-bold text-slate-300 mb-1.5">کارت مقصد</label>
+                <select id="deposit-method-select" name="fiat_method_id" class="field-input"></select>
               </div>
 
               <div>
-                <label class="block text-xs font-semibold text-slate-300 mb-1.5">مبلغ واریزی (تومان)</label>
+                <label class="block text-xs font-bold text-slate-300 mb-1.5">مبلغ واریزی (به تومان)</label>
                 <input
                   id="deposit-amount-input"
                   name="amount_irt"
@@ -220,51 +222,68 @@
                   inputmode="numeric"
                   required
                   placeholder="مثلاً: 1050000"
-                  class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 px-3.5 py-2.5 text-sm text-white ltr-num font-mono focus:border-blue-500 focus:outline-none"
+                  class="field-input ltr-num font-mono text-base font-bold"
                 >
+                <div id="deposit-amount-preview" class="text-[11px] text-emerald-300 font-bold mt-1.5 min-h-[1rem]"></div>
                 <div class="flex flex-wrap gap-2 mt-2">
-                  <button type="button" data-quick-irt="500000" class="quick-irt-btn px-3 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300">۵۰۰,۰۰۰ ت</button>
-                  <button type="button" data-quick-irt="1050000" class="quick-irt-btn px-3 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300">۱,۰۵۰,۰۰۰ ت</button>
-                  <button type="button" data-quick-irt="2400000" class="quick-irt-btn px-3 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300">۲,۴۰۰,۰۰۰ ت</button>
-                  <button type="button" data-quick-irt="3000000" class="quick-irt-btn px-3 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300">۳,۰۰۰,۰۰۰ ت</button>
+                  <button type="button" data-quick-irt="500000" class="quick-irt-btn px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-300 transition">۵۰۰,۰۰۰ ت</button>
+                  <button type="button" data-quick-irt="1050000" class="quick-irt-btn px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-300 transition">۱,۰۵۰,۰۰۰ ت</button>
+                  <button type="button" data-quick-irt="2400000" class="quick-irt-btn px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-300 transition">۲,۴۰۰,۰۰۰ ت</button>
+                  <button type="button" data-quick-irt="3000000" class="quick-irt-btn px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-300 transition">۳,۰۰۰,۰۰۰ ت</button>
                 </div>
               </div>
 
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1.5">شماره پیگیری تراکنش / ۴ رقم آخر کارت مبدا</label>
+                  <label class="block text-xs font-bold text-slate-300 mb-1.5">کد پیگیری تراکنش / ۴ رقم آخر کارت مبدا</label>
                   <input
                     id="deposit-track-input"
                     name="tracking_code"
                     type="text"
-                    placeholder="کد پیگیری بانکی"
-                    class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 px-3.5 py-2.5 text-sm text-white ltr-num font-mono focus:border-blue-500 focus:outline-none"
+                    placeholder="شماره پیگیری بانکی"
+                    class="field-input ltr-num font-mono"
                   >
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1.5">توضیح اختیاری</label>
+                  <label class="block text-xs font-bold text-slate-300 mb-1.5">یادداشت اختیاری</label>
                   <input
                     id="deposit-note-input"
                     name="receipt_note"
                     type="text"
-                    placeholder="ساعت واریز یا یادداشت"
-                    class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:border-blue-500 focus:outline-none"
+                    placeholder="ساعت واریز یا توضیح کوتاه"
+                    class="field-input"
                   >
                 </div>
               </div>
 
               <div>
-                <label class="block text-xs font-semibold text-slate-300 mb-1.5">تصویر رسید واریزی (JPEG / PNG / WEBP حداکثر ۵ مگابایت)</label>
-                <input
-                  id="deposit-file-input"
-                  name="receipt"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  class="w-full text-xs text-slate-300 file:ml-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-blue-600/20 file:text-blue-200 hover:file:bg-blue-600/30 cursor-pointer"
-                >
+                <label class="block text-xs font-bold text-slate-300 mb-1.5">تصویر رسید واریزی (JPEG / PNG / WEBP — حداکثر ۵ مگابایت)</label>
+                <div id="deposit-dropzone" class="receipt-dropzone">
+                  <input
+                    id="deposit-file-input"
+                    name="receipt"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    class="hidden"
+                  >
+                  <div class="space-y-1.5">
+                    <div class="text-2xl">📤</div>
+                    <div class="text-xs font-bold text-slate-200">برای انتخاب اسکرین‌شات رسید کلیک کنید یا فایل را اینجا بکشید</div>
+                    <div class="text-[11px] text-slate-400">ارسال تصویر رسید سرعت تایید واریز را دوچندان می‌کند</div>
+                  </div>
+                </div>
+                <div id="receipt-preview-box" class="hidden mt-3 rounded-2xl bg-slate-950/90 border border-emerald-500/35 p-3 flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <img id="receipt-preview-img" alt="پیش‌نمایش رسید" class="w-12 h-12 rounded-xl object-cover border border-slate-700 shrink-0">
+                    <div id="receipt-preview-name" class="text-xs text-emerald-200 font-bold truncate"></div>
+                  </div>
+                  <button id="receipt-clear-btn" type="button" class="px-2.5 py-1 rounded-lg bg-red-950/70 hover:bg-red-900/80 border border-red-500/40 text-red-200 text-[11px] font-bold shrink-0">
+                    حذف فایل
+                  </button>
+                </div>
               </div>
 
-              <button id="deposit-submit-btn" type="submit" class="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-extrabold text-sm shadow-lg shadow-emerald-500/20 transition">
+              <button id="deposit-submit-btn" type="submit" class="btn-emerald w-full py-3.5 text-sm">
                 ارسال رسید جهت تایید و شارژ کیف پول
               </button>
             </form>
@@ -273,7 +292,7 @@
       </div>
 
       <!-- Recent Card Deposits Table -->
-      <div class="glass-card rounded-3xl p-6">
+      <div class="glass-card p-6">
         <h3 class="text-base font-extrabold text-white mb-4">📋 سابقه درخواست‌های واریز کارت‌به‌کارت</h3>
         <div id="user-deposits-list" class="space-y-3 text-xs text-slate-400">
           برای مشاهده سابقه واریزها وارد حساب کاربری شوید.
@@ -283,13 +302,13 @@
 
     <!-- TAB 3: ORDERS, CREDENTIALS & WALLET -->
     <section id="tab-orders" class="tab-panel hidden space-y-6 animate-in">
-      <div id="orders-auth-warning" class="hidden glass-card rounded-3xl p-8 text-center space-y-4">
-        <div class="text-3xl">🔐</div>
+      <div id="orders-auth-warning" class="hidden glass-card p-10 text-center space-y-4">
+        <div class="text-4xl">🔐</div>
         <h2 class="text-lg font-extrabold text-white">ورود به حساب کاربری</h2>
         <p class="text-xs sm:text-sm text-slate-400 max-w-md mx-auto">
-          برای مشاهده موجودی کیف پول تومانی، تاریخچه سفارش‌ها، اطلاعات اکانت‌های تحویلی و اتصال اختیاری به تلگرام وارد شوید.
+          برای مشاهده موجودی کیف پول تومانی، تاریخچه سفارش‌ها، کپی اطلاعات اکانت‌های تحویلی و اتصال اختیاری به تلگرام وارد شوید.
         </p>
-        <button type="button" class="open-auth-trigger px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold">
+        <button type="button" class="open-auth-trigger btn-primary">
           ورود / ثبت‌نام رایگان
         </button>
       </div>
@@ -297,13 +316,13 @@
       <div id="orders-authed-content" class="space-y-6 hidden">
         <!-- Wallet Summary & Optional Telegram Link -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div class="lg:col-span-6 glass-card rounded-3xl p-6 flex flex-col justify-between gap-4">
-            <div class="flex items-center justify-between">
+          <div class="lg:col-span-6 glass-card p-6 flex flex-col justify-between gap-4 relative overflow-hidden">
+            <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div class="text-xs text-slate-400">موجودی کیف پول شما</div>
-                <div id="wallet-balance-irt" class="text-2xl sm:text-3xl font-black text-emerald-400 mt-1">0 تومان</div>
+                <div class="text-xs text-slate-400">موجودی کیف پول تومانی شما</div>
+                <div id="wallet-balance-irt" class="text-2xl sm:text-3xl font-black text-emerald-400 mt-1">۰ تومان</div>
               </div>
-              <button data-tab="deposit" type="button" class="nav-tab-jump px-4 py-2.5 rounded-2xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold transition">
+              <button data-tab="deposit" type="button" class="nav-tab-jump btn-emerald">
                 + شارژ کارت‌به‌کارت
               </button>
             </div>
@@ -313,18 +332,18 @@
             </div>
           </div>
 
-          <div class="lg:col-span-6 glass-card rounded-3xl p-6 flex flex-col justify-between gap-3">
+          <div class="lg:col-span-6 glass-card p-6 flex flex-col justify-between gap-3">
             <div>
               <h3 class="text-sm font-extrabold text-white">🔗 اتصال اختیاری به ربات تلگرام</h3>
               <p class="text-xs text-slate-400 mt-1 leading-relaxed">
-                اگر قبلاً در ربات تلگرام موجودی یا سفارش داشته‌اید، با اتصال حساب، کیف پول و سفارش‌های هر دو به‌صورت خودکار یکپارچه می‌شود.
+                اگر قبلاً در ربات تلگرام موجودی یا سفارش داشته‌اید، با اتصال حساب، کیف پول و تاریخچه هر دو به‌صورت آنی یکپارچه می‌شود.
               </p>
             </div>
             <div class="flex flex-wrap items-center gap-3">
-              <button id="telegram-link-btn" type="button" class="px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition">
+              <button id="telegram-link-btn" type="button" class="btn-primary">
                 دریافت لینک اتصال تلگرام
               </button>
-              <a id="telegram-link-anchor" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">
+              <a id="telegram-link-anchor" href="#" target="_blank" rel="noopener noreferrer" class="hidden btn-emerald">
                 باز کردن ربات و تکمیل اتصال ↗
               </a>
             </div>
@@ -332,10 +351,10 @@
         </div>
 
         <!-- Orders List -->
-        <div class="glass-card rounded-3xl p-6 space-y-4">
+        <div class="glass-card p-6 space-y-4">
           <div class="flex items-center justify-between">
             <h2 class="text-lg font-extrabold text-white">📦 سفارش‌ها و اکانت‌های خریداری‌شده</h2>
-            <button id="refresh-me-btn" type="button" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300">
+            <button id="refresh-me-btn" type="button" class="btn-ghost text-xs py-1.5 px-3">
               🔄 بروزرسانی
             </button>
           </div>
@@ -343,7 +362,7 @@
         </div>
 
         <!-- Wallet Ledger -->
-        <div class="glass-card rounded-3xl p-6 space-y-4">
+        <div class="glass-card p-6 space-y-4">
           <h3 class="text-base font-extrabold text-white">📒 گردش حساب کیف پول</h3>
           <div id="user-ledger-list" class="space-y-2 text-xs"></div>
         </div>
@@ -352,168 +371,202 @@
 
     <!-- TAB 4: 2-WAY SUPPORT TICKETS -->
     <section id="tab-support" class="tab-panel hidden space-y-6 animate-in">
-      <div id="support-auth-warning" class="hidden glass-card rounded-3xl p-8 text-center space-y-4">
-        <div class="text-3xl">🎫</div>
+      <div id="support-auth-warning" class="hidden glass-card p-10 text-center space-y-4">
+        <div class="text-4xl">🎫</div>
         <h2 class="text-lg font-extrabold text-white">پشتیبانی آنلاین تیکتی</h2>
-        <p class="text-xs sm:text-sm text-slate-400">برای ارسال تیکت جدید یا پیگیری پاسخ پشتیبانی وارد حساب خود شوید.</p>
-        <button type="button" class="open-auth-trigger px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold">
+        <p class="text-xs sm:text-sm text-slate-400">برای ارسال تیکت جدید یا پیگیری پاسخ تیم پشتیبانی وارد حساب خود شوید.</p>
+        <button type="button" class="open-auth-trigger btn-primary">
           ورود / ثبت‌نام
         </button>
       </div>
 
       <div id="support-authed-content" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div class="lg:col-span-5 glass-card rounded-3xl p-6 space-y-4">
+        <div class="lg:col-span-5 glass-card p-6 space-y-4">
           <h2 class="text-lg font-extrabold text-white">✉️ ثبت تیکت پشتیبانی جدید</h2>
-          <form id="support-ticket-form" class="space-y-3">
+          <form id="support-ticket-form" class="space-y-3.5">
             <div>
-              <label class="block text-xs font-semibold text-slate-300 mb-1">موضوع</label>
-              <select id="ticket-category-select" class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 px-3.5 py-2.5 text-xs text-white focus:border-blue-500 focus:outline-none">
+              <label class="block text-xs font-bold text-slate-300 mb-1.5">دسته‌بندی</label>
+              <select id="ticket-category-select" class="field-input">
                 <option value="other_issue">سوال یا پیگیری سفارش</option>
                 <option value="deposit_issue">پیگیری واریز کارت‌به‌کارت</option>
               </select>
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-300 mb-1">عنوان تیکت (اختیاری)</label>
-              <input id="ticket-subject-input" type="text" placeholder="مثلاً: راهنمایی فعال‌سازی اکانت" class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 px-3.5 py-2.5 text-xs text-white focus:border-blue-500 focus:outline-none">
+              <label class="block text-xs font-bold text-slate-300 mb-1.5">عنوان تیکت (اختیاری)</label>
+              <input id="ticket-subject-input" type="text" placeholder="مثلاً: راهنمایی فعال‌سازی اکانت" class="field-input">
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-300 mb-1">متن پیام</label>
-              <textarea id="ticket-message-input" rows="4" required placeholder="توضیحات خود را بنویسید..." class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 px-3.5 py-2.5 text-xs text-white focus:border-blue-500 focus:outline-none"></textarea>
+              <label class="block text-xs font-bold text-slate-300 mb-1.5">متن پیام</label>
+              <textarea id="ticket-message-input" rows="4" required placeholder="توضیحات خود را بنویسید..." class="field-input"></textarea>
             </div>
-            <button type="submit" class="w-full py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition">
+            <button type="submit" class="btn-primary w-full py-3">
               ارسال تیکت به پشتیبانی
             </button>
           </form>
         </div>
 
-        <div class="lg:col-span-7 glass-card rounded-3xl p-6 space-y-4">
+        <div class="lg:col-span-7 glass-card p-6 space-y-4">
           <h2 class="text-lg font-extrabold text-white">💬 گفتگوهای پشتیبانی من</h2>
           <div id="user-tickets-list" class="space-y-4"></div>
         </div>
       </div>
     </section>
+
+    <!-- Clean Footer -->
+    <footer class="border-t border-slate-800/70 pt-6 pb-2 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+      <div>{{ app_name }} • تحویل سریع اشتراک‌های هوش مصنوعی با پرداخت تومانی کارت‌به‌کارت</div>
+      {% if bot_username %}
+      <a href="https://t.me/{{ bot_username }}" target="_blank" rel="noopener noreferrer" class="text-sky-300 hover:text-sky-200 font-bold ltr-num">
+        🤖 @{{ bot_username }}
+      </a>
+      {% endif %}
+    </footer>
   </main>
 
-  <!-- Product Purchase Modal -->
-  <div id="purchase-modal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-    <div class="glass-card rounded-3xl max-w-xl w-full p-6 space-y-4 my-auto border border-slate-700/80">
+  <!-- Mobile Bottom Navigation Bar -->
+  <nav class="mobile-bottom-nav" aria-label="منوی موبایل">
+    <button data-tab="shop" type="button" class="mobile-nav-btn mobile-nav-active">
+      <span class="text-base">🛍</span>
+      <span>فروشگاه</span>
+    </button>
+    <button data-tab="deposit" type="button" class="mobile-nav-btn">
+      <span class="text-base">💳</span>
+      <span>شارژ کارت</span>
+    </button>
+    <button data-tab="orders" type="button" class="mobile-nav-btn">
+      <span class="text-base">📦</span>
+      <span>سفارش‌ها</span>
+    </button>
+    <button data-tab="support" type="button" class="mobile-nav-btn">
+      <span class="text-base">🎫</span>
+      <span>پشتیبانی</span>
+    </button>
+  </nav>
+
+  <!-- Product Purchase & Bulk Savings Modal -->
+  <div id="purchase-modal" class="hidden modal-backdrop">
+    <div class="modal-panel space-y-4">
       <div class="flex items-start justify-between gap-3">
         <div>
-          <div id="modal-prod-badge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold mb-2"></div>
+          <div id="modal-prod-badge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold mb-2"></div>
           <h3 id="modal-prod-title" class="text-lg sm:text-xl font-black text-white"></h3>
         </div>
-        <button id="close-purchase-modal" type="button" class="w-8 h-8 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center text-sm">
+        <button id="close-purchase-modal" type="button" class="w-9 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white flex items-center justify-center text-sm transition">
           ✕
         </button>
       </div>
 
       <p id="modal-prod-desc" class="text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line"></p>
 
-      <div id="modal-rules-box" class="hidden rounded-2xl bg-amber-950/40 border border-amber-500/35 p-3.5 text-xs text-amber-100 space-y-1">
+      <div id="modal-rules-box" class="hidden rounded-2xl bg-amber-950/45 border border-amber-500/35 p-3.5 text-xs text-amber-100 space-y-1">
         <div class="font-bold text-amber-300">⚠️ قوانین پیش از خرید:</div>
         <div id="modal-rules-text" class="whitespace-pre-line leading-relaxed"></div>
       </div>
 
-      <div id="modal-bulk-box" class="hidden rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-2">
-        <div class="text-xs font-bold text-sky-300">🏷 تعرفه تخفیف خرید تعداد (بالک):</div>
+      <div id="modal-bulk-box" class="hidden inset-panel p-3.5 space-y-2">
+        <div class="text-xs font-extrabold text-sky-300">🏷 تعرفه تخفیف خرید عمده (پلکانی):</div>
         <div id="modal-bulk-tiers" class="flex flex-wrap gap-2"></div>
       </div>
 
-      <!-- Quantity Calculator -->
-      <div class="rounded-2xl bg-slate-950/90 border border-slate-800 p-4 space-y-3">
+      <!-- Quantity & Live Savings Calculator -->
+      <div class="inset-panel p-4 space-y-3">
         <div class="flex items-center justify-between gap-3">
-          <span class="text-xs font-semibold text-slate-300">تعداد سفارش:</span>
+          <span class="text-xs font-bold text-slate-200">تعداد سفارش:</span>
           <div class="flex items-center gap-2">
-            <button id="qty-dec-btn" type="button" class="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold">-</button>
-            <input id="modal-qty-input" type="number" min="1" max="1000" value="1" class="w-16 text-center rounded-xl bg-slate-900 border border-slate-700 py-1.5 text-sm font-bold text-white ltr-num">
-            <button id="qty-inc-btn" type="button" class="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold">+</button>
+            <button id="qty-dec-btn" type="button" class="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-base transition">-</button>
+            <input id="modal-qty-input" type="number" min="1" max="1000" value="1" class="w-16 text-center rounded-xl bg-slate-900 border border-slate-700 py-1.5 text-sm font-black text-white ltr-num">
+            <button id="qty-inc-btn" type="button" class="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-base transition">+</button>
           </div>
         </div>
         <div id="modal-qty-chips" class="flex flex-wrap gap-1.5"></div>
-        <div class="border-t border-slate-800 pt-3 flex items-center justify-between text-xs">
-          <span class="text-slate-400">قیمت واحد با احتساب تعداد:</span>
-          <span id="modal-unit-price" class="font-bold text-slate-200">0 تومان</span>
+        <div class="border-t border-slate-800/80 pt-3 flex items-center justify-between text-xs">
+          <span class="text-slate-400">قیمت هر عدد با احتساب تعداد:</span>
+          <span id="modal-unit-price" class="font-bold text-slate-200">۰ تومان</span>
         </div>
-        <div class="flex items-center justify-between text-sm">
-          <span class="font-bold text-slate-200">مبلغ قابل پرداخت:</span>
-          <span id="modal-total-price" class="text-lg font-black text-emerald-400">0 تومان</span>
+        <div id="modal-savings-badge" class="hidden rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3 py-2 text-xs font-extrabold text-emerald-300"></div>
+        <div class="flex items-center justify-between text-sm pt-1">
+          <span class="font-extrabold text-slate-100">مبلغ قابل پرداخت:</span>
+          <span id="modal-total-price" class="text-xl font-black text-emerald-400">۰ تومان</span>
         </div>
       </div>
 
       <!-- Manual Fulfillment Input -->
       <div id="modal-manual-box" class="hidden space-y-2.5">
-        <div id="modal-manual-prompt" class="rounded-2xl bg-blue-950/40 border border-blue-500/35 p-3.5 text-xs text-blue-100 leading-relaxed whitespace-pre-line"></div>
+        <div id="modal-manual-prompt" class="rounded-2xl bg-blue-950/45 border border-blue-500/35 p-3.5 text-xs text-blue-100 leading-relaxed whitespace-pre-line"></div>
         <a id="modal-guide-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-400/40 text-sky-200 text-xs font-bold">
           📖 راهنمای دریافت اطلاعات
         </a>
         <div>
           <label class="block text-xs font-bold text-slate-200 mb-1.5">اطلاعات مورد نیاز جهت فعال‌سازی:</label>
-          <textarea id="modal-fulfillment-input" rows="3" placeholder="ایمیل، رمز یا لینک دعوت را دقیق وارد کنید..." class="w-full rounded-2xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-xs text-white focus:border-blue-500 focus:outline-none"></textarea>
+          <textarea id="modal-fulfillment-input" rows="3" placeholder="ایمیل، رمز یا لینک دعوت را دقیق وارد کنید..." class="field-input"></textarea>
         </div>
       </div>
 
-      <div id="modal-shortfall-box" class="hidden rounded-2xl bg-red-950/40 border border-red-500/40 p-3.5 text-xs text-red-100 flex flex-wrap items-center justify-between gap-2">
+      <div id="modal-shortfall-box" class="hidden rounded-2xl bg-red-950/50 border border-red-500/40 p-3.5 text-xs text-red-100 flex flex-wrap items-center justify-between gap-2">
         <span id="modal-shortfall-text"></span>
-        <button id="modal-topup-btn" type="button" class="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold">
+        <button id="modal-topup-btn" type="button" class="btn-emerald py-1.5 px-3 text-xs">
           شارژ کارت‌به‌کارت 💳
         </button>
       </div>
 
-      <button id="confirm-purchase-btn" type="button" class="w-full py-3 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-extrabold text-sm shadow-lg shadow-blue-600/25 transition">
+      <button id="confirm-purchase-btn" type="button" class="btn-primary w-full py-3.5 text-sm">
         پرداخت از کیف پول و ثبت سفارش
       </button>
     </div>
   </div>
 
   <!-- Auth Modal (Email + Password) -->
-  <div id="auth-modal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="glass-card rounded-3xl max-w-md w-full p-6 space-y-5 border border-slate-700/80">
+  <div id="auth-modal" class="hidden modal-backdrop">
+    <div class="modal-panel modal-panel-sm space-y-5">
       <div class="flex items-center justify-between">
-        <h3 class="text-lg font-extrabold text-white">حساب کاربری فروشگاه</h3>
-        <button id="close-auth-modal" type="button" class="w-8 h-8 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center text-sm">
+        <div>
+          <h3 class="text-lg font-extrabold text-white">حساب کاربری فروشگاه</h3>
+          <p class="text-[11px] text-slate-400 mt-0.5">ورود سریع بدون نیاز به تلگرام</p>
+        </div>
+        <button id="close-auth-modal" type="button" class="w-9 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white flex items-center justify-center text-sm">
           ✕
         </button>
       </div>
 
       <div class="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-bold">
-        <button id="auth-switch-login" type="button" class="py-2 rounded-xl bg-blue-600 text-white transition">ورود به حساب</button>
-        <button id="auth-switch-register" type="button" class="py-2 rounded-xl text-slate-400 hover:text-white transition">ثبت‌نام جدید</button>
+        <button id="auth-switch-login" type="button" class="py-2.5 rounded-xl bg-blue-600 text-white transition">ورود به حساب</button>
+        <button id="auth-switch-register" type="button" class="py-2.5 rounded-xl text-slate-400 hover:text-white transition">ثبت‌نام جدید</button>
       </div>
 
       <form id="auth-login-form" class="space-y-3.5">
         <div>
-          <label class="block text-xs text-slate-300 mb-1">ایمیل</label>
-          <input id="login-email" type="email" required placeholder="name@example.com" class="w-full rounded-2xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white ltr-num focus:border-blue-500 focus:outline-none">
+          <label class="block text-xs font-bold text-slate-300 mb-1">ایمیل</label>
+          <input id="login-email" type="email" required placeholder="name@example.com" class="field-input ltr-num">
         </div>
         <div>
-          <label class="block text-xs text-slate-300 mb-1">رمز عبور</label>
-          <input id="login-password" type="password" required minlength="8" placeholder="••••••••" class="w-full rounded-2xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white ltr-num focus:border-blue-500 focus:outline-none">
+          <label class="block text-xs font-bold text-slate-300 mb-1">رمز عبور</label>
+          <input id="login-password" type="password" required minlength="8" placeholder="••••••••" class="field-input ltr-num">
         </div>
-        <button type="submit" class="w-full py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-extrabold text-sm transition">
+        <button type="submit" class="btn-primary w-full py-3">
           ورود به فروشگاه
         </button>
       </form>
 
       <form id="auth-register-form" class="hidden space-y-3.5">
         <div>
-          <label class="block text-xs text-slate-300 mb-1">نام و نام خانوادگی</label>
-          <input id="reg-fullname" type="text" placeholder="نام شما" class="w-full rounded-2xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:border-blue-500 focus:outline-none">
+          <label class="block text-xs font-bold text-slate-300 mb-1">نام و نام خانوادگی</label>
+          <input id="reg-fullname" type="text" placeholder="نام شما" class="field-input">
         </div>
         <div>
-          <label class="block text-xs text-slate-300 mb-1">ایمیل</label>
-          <input id="reg-email" type="email" required placeholder="name@example.com" class="w-full rounded-2xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white ltr-num focus:border-blue-500 focus:outline-none">
+          <label class="block text-xs font-bold text-slate-300 mb-1">ایمیل</label>
+          <input id="reg-email" type="email" required placeholder="name@example.com" class="field-input ltr-num">
         </div>
         <div>
-          <label class="block text-xs text-slate-300 mb-1">رمز عبور (حداقل ۸ کاراکتر)</label>
-          <input id="reg-password" type="password" required minlength="8" placeholder="حداقل ۸ کاراکتر" class="w-full rounded-2xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white ltr-num focus:border-blue-500 focus:outline-none">
+          <label class="block text-xs font-bold text-slate-300 mb-1">رمز عبور (حداقل ۸ کاراکتر)</label>
+          <input id="reg-password" type="password" required minlength="8" placeholder="حداقل ۸ کاراکتر" class="field-input ltr-num">
         </div>
-        <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm transition">
+        <button type="submit" class="btn-emerald w-full py-3">
           ساخت حساب کاربری
         </button>
       </form>
 
-      <p class="text-[11px] text-slate-400 text-center">
-        ثبت‌نام مستقل روی وب‌سایت است و بعداً می‌توانید اکانت خود را به ربات تلگرام هم متصل کنید.
+      <p class="text-[11px] text-slate-400 text-center leading-relaxed">
+        ثبت‌نام مستقل روی وب‌سایت است و هر زمان مایل بودید می‌توانید اکانت خود را به ربات تلگرام هم متصل کنید.
       </p>
     </div>
   </div>
