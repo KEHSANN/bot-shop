@@ -20,7 +20,9 @@ from app.core.constants import (
     OrderStatus,
     PaymentCategory,
     PaymentStatus,
+    SenderRole,
     TicketCategory,
+    TicketStatus,
 )
 from app.core.exceptions import (
     AuthenticationError,
@@ -57,6 +59,8 @@ from app.services.dtos import (
     ProductCreateDTO,
     PurchaseRequestDTO,
     PurchaseResultDTO,
+    SupportMessageDTO,
+    SupportTicketDetailDTO,
     UserCreateOrUpdateDTO,
     UserDTO,
 )
@@ -70,11 +74,13 @@ from app.web_admin.deps import (
     CUSTOMER_COOKIE_NAME,
     get_payment_service,
     get_shop_service,
+    get_support_service,
     get_user_service,
 )
 from tests.test_web_admin import (
     FakePaymentService,
     FakeShopService,
+    FakeSupportService,
     FakeUserService,
     _login_admin,
     _make_png_bytes,
@@ -132,7 +138,6 @@ class FakeWebUserService(FakeUserService):
         )
         self.users[uid] = dto
         self._passwords[uid] = password
-        self.ledger[uid] = []
         return dto
 
     async def authenticate_web_user(self, *, email: str, password: str) -> UserDTO:
@@ -273,6 +278,47 @@ class FakeStorefrontPaymentService(FakePaymentService):
         return dto
 
 
+class FakeStorefrontSupportService(FakeSupportService):
+    """Support test double implementing create_ticket cleanly for storefront tests."""
+
+    async def create_ticket(
+        self,
+        user_id: int,
+        category: TicketCategory,
+        *,
+        subject: str | None = None,
+        message_text: str | None = None,
+        telegram_file_id: str | None = None,
+        file_type: str | None = None,
+    ) -> SupportTicketDetailDTO:
+        now = datetime.now(timezone.utc)
+        tid = max(self.tickets.keys(), default=0) + 1
+        detail = SupportTicketDetailDTO(
+            id=tid,
+            ticket_number=f"TKT-{tid:04d}",
+            user_id=user_id,
+            category=category,
+            subject=subject,
+            status=TicketStatus.OPEN,
+            created_at=now,
+            updated_at=now,
+            messages=[
+                SupportMessageDTO(
+                    id=1,
+                    ticket_id=tid,
+                    sender_role=SenderRole.USER,
+                    sender_telegram_id=None,
+                    message_text=message_text,
+                    telegram_file_id=telegram_file_id,
+                    file_type=file_type,
+                    created_at=now,
+                )
+            ],
+        )
+        self.tickets[tid] = detail
+        return detail
+
+
 class RecordingBot:
     """Records Telegram messages and photos sent to ADMIN_TELEGRAM_IDS."""
 
@@ -295,7 +341,7 @@ async def test_storefront_bootstrap_host_routing_auth_purchase_deposit_ticket(tm
 
     web_user_svc = FakeWebUserService()
     web_user_svc.users = dict(fakes["user"].users)
-    web_user_svc.ledger = dict(fakes["user"].ledger)
+    web_user_svc.ledger = list(fakes["user"].ledger)
     assert isinstance(web_user_svc, WebUserServiceProtocol)
 
     shop_svc = FakeStorefrontShopService(web_user_svc)
@@ -353,9 +399,12 @@ async def test_storefront_bootstrap_host_routing_auth_purchase_deposit_ticket(tm
         updated_at=now_ts,
     )
 
+    sup_svc = FakeStorefrontSupportService()
+
     app.dependency_overrides[get_user_service] = lambda: web_user_svc
     app.dependency_overrides[get_shop_service] = lambda: shop_svc
     app.dependency_overrides[get_payment_service] = lambda: pay_svc
+    app.dependency_overrides[get_support_service] = lambda: sup_svc
 
     bot = RecordingBot()
     app.state.bot = bot
