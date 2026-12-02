@@ -340,6 +340,7 @@ async def test_storefront_bootstrap_host_routing_auth_purchase_deposit_ticket(tm
     await shop_svc.add_auto_stock(auto_prod.id, ["user@ai.com:pass123"])
 
     pay_svc = FakeStorefrontPaymentService(tmp_path)
+    now_ts = datetime.now(timezone.utc)
     pay_svc.fiat_methods[2] = FiatMethodDTO(
         id=2,
         method_type=FiatMethodType.GATEWAY,
@@ -347,6 +348,9 @@ async def test_storefront_bootstrap_host_routing_auth_purchase_deposit_ticket(tm
         gateway_provider="zarinpal",
         min_deposit_irt=Decimal("50000"),
         is_active=True,
+        sort_order=2,
+        created_at=now_ts,
+        updated_at=now_ts,
     )
 
     app.dependency_overrides[get_user_service] = lambda: web_user_svc
