@@ -339,3 +339,36 @@ def validate_stock_upload_file(
     if not lines:
         raise FileValidationError("Stock upload file contains no non-empty items")
     return lines
+
+
+def create_telegram_link_token(
+    user_id: int,
+    secret: str,
+    *,
+    ttl_seconds: int = 600,
+) -> str:
+    """Create a compact HMAC-signed Telegram /start deep-link token (<= 48 chars)."""
+    exp = int(time.time()) + ttl_seconds
+    nonce = secrets.token_hex(4)
+    payload = f"{user_id}.{exp}.{nonce}"
+    sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    return f"{user_id}_{exp}_{nonce}_{sig}"
+
+
+def verify_telegram_link_token(token: str, secret: str) -> tuple[int, str, int] | None:
+    """Verify a Telegram link token and return (user_id, nonce, exp) or None if invalid/expired."""
+    parts = (token or "").strip().split("_")
+    if len(parts) != 4:
+        return None
+    raw_uid, raw_exp, nonce, sig = parts
+    if not (raw_uid.isdigit() and raw_exp.isdigit() and len(nonce) == 8 and len(sig) == 16):
+        return None
+    user_id = int(raw_uid)
+    exp = int(raw_exp)
+    if user_id <= 0 or exp < int(time.time()):
+        return None
+    payload = f"{user_id}.{exp}.{nonce}"
+    expected_sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    if not hmac.compare_digest(sig, expected_sig):
+        return None
+    return user_id, nonce, exp

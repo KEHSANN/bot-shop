@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, FSInputFile, Message
+
+from app.config import get_settings
 
 from app.bot.handlers.admin.common import (
     fmt_dt,
@@ -218,12 +221,24 @@ async def cb_payment_receipt(callback: CallbackQuery, callback_data: AdmCB, **da
     except ShopBotError as exc:
         await safe_answer_callback(callback, exc.message, show_alert=True)
         return
-    if not p.receipt_file_id or callback.message is None:
+    if callback.message is None:
+        await safe_answer_callback(callback, "No receipt file attached.", show_alert=True)
+        return
+
+    photo_obj: str | FSInputFile | None = p.receipt_file_id
+    if not photo_obj and p.receipt_local_path:
+        base_dir = Path(get_settings().UPLOAD_DIR).resolve()
+        candidate = Path(p.receipt_local_path)
+        resolved = candidate.resolve() if candidate.is_absolute() else (base_dir / candidate).resolve()
+        if resolved.is_relative_to(base_dir) and resolved.is_file():
+            photo_obj = FSInputFile(resolved)
+
+    if not photo_obj:
         await safe_answer_callback(callback, "No receipt file attached.", show_alert=True)
         return
     try:
         await callback.message.answer_photo(
-            photo=p.receipt_file_id,
+            photo=photo_obj,
             caption=f"🧾 Receipt for Deposit #{p.id} (User #{p.user_id})",
         )
         await safe_answer_callback(callback)

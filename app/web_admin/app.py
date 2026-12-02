@@ -35,6 +35,7 @@ from app.web_admin.routes import (
     miniapp,
     orders,
     payments,
+    storefront,
     support,
     users,
 )
@@ -142,6 +143,7 @@ def configure_web_admin(app: FastAPI, settings: Settings | None = None) -> FastA
     app.include_router(cms.router)
     app.include_router(broadcast.router)
     app.include_router(miniapp.router)
+    app.include_router(storefront.router)
 
     try:
         from app.web_admin.webhooks import router as webhooks_router

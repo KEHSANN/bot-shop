@@ -35,7 +35,9 @@ class DTOBase(BaseModel):
 # ---------------------------------------------------------------------------
 class UserDTO(DTOBase):
     id: int
-    telegram_id: int
+    telegram_id: int | None = None
+    email: str | None = None
+    full_name: str | None = None
     username: str | None = None
     first_name: str | None = None
     last_name: str | None = None

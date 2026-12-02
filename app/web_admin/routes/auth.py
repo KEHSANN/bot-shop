@@ -86,8 +86,13 @@ def os_urandom_hex() -> str:
 async def root_redirect(
     request: Request,
     settings: Settings = Depends(get_app_settings),
-) -> RedirectResponse:
-    """Redirect root URL to Admin Dashboard or Login screen."""
+) -> Response:
+    """Serve Persian storefront on ai.ehalvp.com, or redirect Web Admin root to /admin/ or /admin/login."""
+    from app.web_admin.routes.storefront import is_storefront_host, render_storefront_page
+
+    if is_storefront_host(request.headers.get("host")):
+        return await render_storefront_page(request, settings)
+
     admin = try_get_current_admin(request, settings)
     target = "/admin/" if admin is not None else "/admin/login"
     return RedirectResponse(url=target, status_code=303)

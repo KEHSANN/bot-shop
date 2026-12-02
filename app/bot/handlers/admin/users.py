@@ -67,14 +67,17 @@ async def _render_user_card(
         except Exception as exc:
             logger.debug("Could not fetch user orders count: %s", exc)
 
-    full_name = " ".join(part for part in (user.first_name, user.last_name) if part) or "-"
+    full_name = user.full_name or " ".join(part for part in (user.first_name, user.last_name) if part) or "-"
     status_badge = "🚫 <b>Blocked</b>" if user.is_blocked else "🟢 <b>Active</b>"
     admin_badge = " | 🛡 Admin" if user.is_admin else ""
+    tg_display = f"<code>{user.telegram_id}</code>" if user.telegram_id else "<i>Not linked</i>"
+    email_line = f"📧 Email: <code>{escape_html(user.email)}</code>\n" if user.email else ""
 
     text = (
         f"👤 <b>User Inspection Card</b>\n\n"
         f"🆔 Internal ID: <code>{user.id}</code>\n"
-        f"📲 Telegram ID: <code>{user.telegram_id}</code>\n"
+        f"📲 Telegram ID: {tg_display}\n"
+        f"{email_line}"
         f"🔗 Username: {sanitize_username(user.username)}\n"
         f"📛 Name: <b>{escape_html(full_name)}</b>\n"
         f"🌐 Language: <code>{escape_html(user.language_code)}</code>\n"

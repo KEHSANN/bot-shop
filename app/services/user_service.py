@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
 from app.core.constants import Currency, SUPPORTED_LANGUAGES, WalletLedgerRefType
 from app.core.exceptions import (
+    AuthenticationError,
+    DuplicateTransactionError,
     InsufficientBalanceError,
     NotFoundError,
+    UserBlockedError,
     ValidationError,
 )
 from app.core.logging import get_logger
-from app.database.models import User, WalletLedger
+from app.core.security import hash_password, verify_password
+from app.database.models import Order, Payment, SupportTicket, User, WalletLedger
 from app.locales.i18n import TranslationService
 from app.services.dtos import (
     BalanceAdjustmentDTO,
@@ -31,6 +38,14 @@ _USD_QUANT = Decimal("0.00000001")
 _IRT_QUANT = Decimal("0.01")
 _INT32_MAX = 2_147_483_647
 _INT64_MAX = 9_223_372_036_854_775_807
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _normalize_email(email: str) -> str:
+    cleaned = (email or "").strip().lower()
+    if not cleaned or len(cleaned) > 255 or not _EMAIL_RE.match(cleaned):
+        raise ValidationError("Invalid email address")
+    return cleaned
 
 
 def _escape_like(value: str) -> str:
@@ -119,8 +134,84 @@ class UserService:
                 return None
             return UserDTO.model_validate(row)
 
+    async def get_by_email(self, email: str) -> UserDTO | None:
+        """Fetch user by normalized email or return None if unregistered."""
+        normalized = _normalize_email(email)
+        async with self._session_factory() as session:
+            row = (
+                await session.execute(select(User).where(User.email == normalized))
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            return UserDTO.model_validate(row)
+
+    async def register_web_user(
+        self,
+        *,
+        email: str,
+        password: str,
+        full_name: str | None = None,
+        language_code: str = "fa",
+    ) -> UserDTO:
+        """Create a standalone web storefront user with email + bcrypt password."""
+        normalized_email = _normalize_email(email)
+        if not password or len(password) < 8:
+            raise ValidationError("Password must be at least 8 characters")
+        cleaned_name = _clean_optional_str(full_name, max_len=128)
+        normalized_lang = TranslationService.normalize_lang(language_code)
+        pw_hash = await asyncio.to_thread(hash_password, password)
+
+        async with self._session_factory() as session:
+            try:
+                async with session.begin():
+                    existing = (
+                        await session.execute(select(User.id).where(User.email == normalized_email))
+                    ).scalar_one_or_none()
+                    if existing is not None:
+                        raise DuplicateTransactionError("An account with this email already exists")
+
+                    user = User(
+                        telegram_id=None,
+                        email=normalized_email,
+                        password_hash=pw_hash,
+                        full_name=cleaned_name,
+                        first_name=cleaned_name,
+                        language_code=normalized_lang,
+                        language_selected=True,
+                        is_admin=False,
+                    )
+                    session.add(user)
+                    await session.flush()
+                    await session.refresh(user)
+                    return UserDTO.model_validate(user)
+            except IntegrityError as exc:
+                raise DuplicateTransactionError("An account with this email already exists") from exc
+
+    async def authenticate_web_user(self, *, email: str, password: str) -> UserDTO:
+        """Verify email + password and return UserDTO or raise AuthenticationError."""
+        try:
+            normalized_email = _normalize_email(email)
+        except ValidationError as exc:
+            raise AuthenticationError("Invalid email or password") from exc
+        if not password:
+            raise AuthenticationError("Invalid email or password")
+
+        async with self._session_factory() as session:
+            user = (
+                await session.execute(select(User).where(User.email == normalized_email))
+            ).scalar_one_or_none()
+        if user is None or not user.password_hash:
+            raise AuthenticationError("Invalid email or password")
+
+        valid = await asyncio.to_thread(verify_password, password, user.password_hash)
+        if not valid:
+            raise AuthenticationError("Invalid email or password")
+        if user.is_blocked:
+            raise UserBlockedError("User account is blocked")
+        return UserDTO.model_validate(user)
+
     async def search_users(self, query: str, *, limit: int = 20, offset: int = 0) -> list[UserDTO]:
-        """Search users by numeric telegram_id, @username, or first/last name."""
+        """Search users by numeric telegram_id, @username, email, or name."""
         cleaned = query.strip()
         if not cleaned:
             return await self.list_users(limit=limit, offset=offset)
@@ -133,7 +224,10 @@ class UserService:
                 numeric_val = int(cleaned)
                 escaped = _escape_like(cleaned)
                 pattern = f"%{escaped}%"
-                filters: list[object] = [User.username.ilike(pattern, escape="\\")]
+                filters: list[object] = [
+                    User.username.ilike(pattern, escape="\\"),
+                    User.email.ilike(pattern, escape="\\"),
+                ]
                 if numeric_val <= _INT64_MAX:
                     filters.append(User.telegram_id == numeric_val)
                 if numeric_val <= _INT32_MAX:
@@ -168,6 +262,8 @@ class UserService:
                     select(User)
                     .where(
                         or_(
+                            User.email.ilike(pattern, escape="\\"),
+                            User.full_name.ilike(pattern, escape="\\"),
                             User.username.ilike(pattern, escape="\\"),
                             User.first_name.ilike(pattern, escape="\\"),
                             User.last_name.ilike(pattern, escape="\\"),
@@ -221,6 +317,115 @@ class UserService:
                 await session.refresh(row)
                 return UserDTO.model_validate(row)
 
+    async def set_user_language(self, user_id: int, lang_code: str) -> UserDTO:
+        """Persist a validated 12-language choice by internal database user_id."""
+        normalized = lang_code.strip().lower()
+        if normalized not in SUPPORTED_LANGUAGES:
+            raise ValidationError(f"Unsupported language code: {lang_code}")
+
+        async with self._session_factory() as session:
+            async with session.begin():
+                row = (
+                    await session.execute(select(User).where(User.id == user_id).with_for_update())
+                ).scalar_one_or_none()
+                if row is None:
+                    raise NotFoundError(f"User with id={user_id} was not found")
+                row.language_code = normalized
+                row.language_selected = True
+                await session.flush()
+                await session.refresh(row)
+                return UserDTO.model_validate(row)
+
+    async def link_telegram_account(
+        self,
+        web_user_id: int,
+        *,
+        telegram_id: int,
+        username: str | None = None,
+        first_name: str | None = None,
+        last_name: str | None = None,
+    ) -> UserDTO:
+        """Link a Telegram user ID to an existing web user, merging an existing bot-only profile cleanly."""
+        if telegram_id <= 0:
+            raise ValidationError("telegram_id must be a positive integer")
+
+        cleaned_username = _clean_optional_str(
+            username.lstrip("@") if username else None,
+            max_len=64,
+        )
+        cleaned_first = _clean_optional_str(first_name, max_len=128)
+        cleaned_last = _clean_optional_str(last_name, max_len=128)
+
+        async with self._session_factory() as session:
+            async with session.begin():
+                existing_tg_id = (
+                    await session.execute(select(User.id).where(User.telegram_id == telegram_id))
+                ).scalar_one_or_none()
+
+                lock_ids = [web_user_id]
+                if existing_tg_id is not None and existing_tg_id != web_user_id:
+                    lock_ids.append(existing_tg_id)
+                locked_rows = {
+                    row.id: row
+                    for row in (
+                        await session.execute(
+                            select(User).where(User.id.in_(lock_ids)).order_by(User.id.asc()).with_for_update()
+                        )
+                    ).scalars().all()
+                }
+
+                web_user = locked_rows.get(web_user_id)
+                if web_user is None:
+                    raise NotFoundError(f"User with id={web_user_id} was not found")
+
+                if web_user.telegram_id == telegram_id:
+                    return UserDTO.model_validate(web_user)
+                if web_user.telegram_id is not None and web_user.telegram_id != telegram_id:
+                    raise ValidationError("This web account is already linked to another Telegram account")
+
+                tg_user = locked_rows.get(existing_tg_id) if existing_tg_id is not None else None
+                if tg_user is not None:
+                    if tg_user.email is not None:
+                        raise DuplicateTransactionError(
+                            "This Telegram account is already linked to another web account"
+                        )
+                    merged_usd = (
+                        Decimal(web_user.balance_usd) + Decimal(tg_user.balance_usd)
+                    ).quantize(_USD_QUANT, rounding=ROUND_HALF_UP)
+                    merged_irt = (
+                        Decimal(web_user.balance_irt) + Decimal(tg_user.balance_irt)
+                    ).quantize(_IRT_QUANT, rounding=ROUND_HALF_UP)
+                    web_user.balance_usd = merged_usd
+                    web_user.balance_irt = merged_irt
+                    web_user.is_admin = bool(web_user.is_admin or tg_user.is_admin)
+                    web_user.is_blocked = bool(web_user.is_blocked or tg_user.is_blocked)
+                    if not web_user.username:
+                        web_user.username = tg_user.username or cleaned_username
+                    if not web_user.first_name:
+                        web_user.first_name = tg_user.first_name or cleaned_first
+                    if not web_user.last_name:
+                        web_user.last_name = tg_user.last_name or cleaned_last
+
+                    for model in (Order, Payment, SupportTicket, WalletLedger):
+                        await session.execute(
+                            update(model).where(model.user_id == tg_user.id).values(user_id=web_user.id)
+                        )
+                    await session.delete(tg_user)
+                    await session.flush()
+
+                web_user.telegram_id = telegram_id
+                if not web_user.username and cleaned_username:
+                    web_user.username = cleaned_username
+                if not web_user.first_name and cleaned_first:
+                    web_user.first_name = cleaned_first
+                if not web_user.last_name and cleaned_last:
+                    web_user.last_name = cleaned_last
+                if telegram_id in self._admin_ids:
+                    web_user.is_admin = True
+                await session.flush()
+                await session.refresh(web_user)
+                return UserDTO.model_validate(web_user)
+
     async def set_blocked(self, user_id: int, *, blocked: bool, admin_id: int) -> UserDTO:
         """Block or unblock a user account using a row-level lock."""
         async with self._session_factory() as session:
@@ -230,7 +435,7 @@ class UserService:
                 ).scalar_one_or_none()
                 if row is None:
                     raise NotFoundError(f"User with id={user_id} was not found")
-                if blocked and row.telegram_id == admin_id:
+                if blocked and row.telegram_id is not None and row.telegram_id == admin_id:
                     raise ValidationError("Administrators cannot block their own account")
                 row.is_blocked = blocked
                 await session.flush()

@@ -155,7 +155,10 @@ class BroadcastService:
         """Resolve non-blocked recipient Telegram IDs matching the given audience filter."""
         normalized = self.normalize_target_filter(target_filter)
 
-        stmt = select(User.telegram_id).where(User.is_blocked.is_(False))
+        stmt = select(User.telegram_id).where(
+            User.is_blocked.is_(False),
+            User.telegram_id.is_not(None),
+        )
 
         if normalized == "all":
             pass

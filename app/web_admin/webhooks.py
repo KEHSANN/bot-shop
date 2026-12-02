@@ -96,7 +96,7 @@ async def _notify_user_if_bot_available(request: Request, payment: PaymentDTO) -
         session_factory = getattr(request.app.state, "session_factory", None) or get_session_factory()
         async with session_factory() as session:
             user = await session.get(User, payment.user_id)
-        if user is None:
+        if user is None or not user.telegram_id:
             return
         i18n = getattr(request.app.state, "i18n", None) or TranslationService(session_factory)
         amount_str = (

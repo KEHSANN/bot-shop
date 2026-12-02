@@ -10,7 +10,7 @@
     </h1>
     <p class="text-xs text-slate-400 mt-0.5">
       Category: {{ ticket.category.value }} · Status: <strong class="uppercase">{{ ticket.status.value }}</strong>
-      {% if ticket_user %}· User: @{{ ticket_user.username or ticket_user.telegram_id }}{% endif %}
+      {% if ticket_user %}· User: {% if ticket_user.username %}@{{ ticket_user.username }}{% else %}{{ ticket_user.email or ticket_user.telegram_id or ('#' ~ ticket_user.id) }}{% endif %}{% endif %}
     </p>
   </div>
   {% if ticket.status.value != 'closed' %}

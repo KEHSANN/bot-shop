@@ -65,6 +65,36 @@ class UserServiceProtocol(Protocol):
 
     async def set_blocked(self, user_id: int, *, blocked: bool, admin_id: int) -> UserDTO: ...
 
+
+@runtime_checkable
+class WebUserServiceProtocol(UserServiceProtocol, Protocol):
+    """Extended user contract for standalone web storefront auth and Telegram account linking."""
+
+    async def get_by_email(self, email: str) -> UserDTO | None: ...
+
+    async def register_web_user(
+        self,
+        *,
+        email: str,
+        password: str,
+        full_name: str | None = None,
+        language_code: str = "fa",
+    ) -> UserDTO: ...
+
+    async def authenticate_web_user(self, *, email: str, password: str) -> UserDTO: ...
+
+    async def set_user_language(self, user_id: int, lang_code: str) -> UserDTO: ...
+
+    async def link_telegram_account(
+        self,
+        web_user_id: int,
+        *,
+        telegram_id: int,
+        username: str | None = None,
+        first_name: str | None = None,
+        last_name: str | None = None,
+    ) -> UserDTO: ...
+
     async def adjust_balance(self, adjustment: BalanceAdjustmentDTO) -> tuple[UserDTO, WalletLedgerDTO]: ...
 
     async def get_wallet_history(self, user_id: int, *, limit: int = 20, offset: int = 0) -> list[WalletLedgerDTO]: ...

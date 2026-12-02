@@ -13,9 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers import format_irt, format_usd, safe_edit_or_send
 from app.bot.keyboards.common_kb import MenuCB, build_language_kb, build_main_menu_kb
+from app.config import get_settings
 from app.core.constants import DEFAULT_LANGUAGE, SettingKey
+from app.core.exceptions import ShopBotError
 from app.core.logging import get_logger
-from app.core.security import sanitize_username
+from app.core.security import escape_html, sanitize_username, verify_telegram_link_token
 from app.database.models import AppSetting, Product
 from app.locales.i18n import TranslationService
 from app.services.dtos import ProductDTO, UserDTO
@@ -146,13 +148,53 @@ async def cmd_start(
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     shop_service: Any | None = None,
     cms_service: Any | None = None,
+    user_service: Any | None = None,
+    redis_client: Any | None = None,
+    settings: Any | None = None,
 ) -> None:
     """Handle /start or /cancel by clearing active FSM state and displaying language picker or Main Menu."""
     if state is not None:
         await state.clear()
-    raw_cmd = (message.text or "").strip().split(maxsplit=1)[0].lower()
-    if raw_cmd.startswith("/start") and not user.language_selected:
-        active_lang = i18n.normalize_lang(lang or user.language_code)
+    raw_parts = (message.text or "").strip().split(maxsplit=1)
+    raw_cmd = raw_parts[0].lower() if raw_parts else ""
+    start_arg = raw_parts[1].strip() if len(raw_parts) > 1 else ""
+
+    active_user = user
+    link_notice: str | None = None
+    if raw_cmd.startswith("/start") and start_arg.startswith("link_") and message.from_user is not None:
+        runtime_settings = settings or get_settings()
+        verified = verify_telegram_link_token(
+            start_arg[5:],
+            runtime_settings.effective_csrf_secret,
+        )
+        if verified is None:
+            link_notice = "⚠️ لینک اتصال حساب وب‌سایت نامعتبر یا منقضی شده است."
+        elif user_service is not None and hasattr(user_service, "link_telegram_account"):
+            web_user_id, nonce, _exp = verified
+            already_used = False
+            if redis_client is not None:
+                try:
+                    marked = await redis_client.set(f"tg_link_used:{nonce}", "1", ex=610, nx=True)
+                    already_used = not bool(marked)
+                except Exception as exc:
+                    logger.warning("Redis link replay check failed: %s", exc)
+            if already_used:
+                link_notice = "⚠️ این لینک قبلاً استفاده شده است. از سایت یک لینک جدید بسازید."
+            else:
+                try:
+                    active_user = await user_service.link_telegram_account(
+                        web_user_id,
+                        telegram_id=message.from_user.id,
+                        username=message.from_user.username,
+                        first_name=message.from_user.first_name,
+                        last_name=message.from_user.last_name,
+                    )
+                    link_notice = "✅ حساب وب‌سایت شما با موفقیت به تلگرام متصل و موجودی/سفارش‌هایتان یکپارچه شد."
+                except ShopBotError as exc:
+                    link_notice = f"⚠️ {escape_html(exc.message)}"
+
+    if raw_cmd.startswith("/start") and not active_user.language_selected and link_notice is None:
+        active_lang = i18n.normalize_lang(lang or active_user.language_code)
         prompt = await i18n.get_text("lang.select_prompt", active_lang)
         if active_lang != DEFAULT_LANGUAGE:
             en_prompt = await i18n.get_text("lang.select_prompt", DEFAULT_LANGUAGE)
@@ -166,12 +208,13 @@ async def cmd_start(
         return
     await render_main_menu(
         message,
-        user=user,
+        user=active_user,
         i18n=i18n,
-        lang=lang,
+        lang=active_user.language_code if link_notice else lang,
         session_factory=session_factory,
         shop_service=shop_service,
         cms_service=cms_service,
+        prefix_text=link_notice,
     )
 
 

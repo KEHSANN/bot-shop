@@ -52,10 +52,10 @@
       {% for u in users %}
       <tr>
         <td class="py-3 font-mono text-slate-400">#{{ u.id }}</td>
-        <td class="py-3 font-mono font-semibold text-white">{{ u.telegram_id }}</td>
+        <td class="py-3 font-mono font-semibold text-white">{{ u.telegram_id or '-' }}</td>
         <td class="py-3">
-          <div class="font-semibold text-slate-200">{% if u.username %}@{{ u.username }}{% else %}-{% endif %}</div>
-          <div class="text-slate-400">{{ u.first_name or '' }} {{ u.last_name or '' }}</div>
+          <div class="font-semibold text-slate-200">{% if u.username %}@{{ u.username }}{% elif u.email %}{{ u.email }}{% else %}-{% endif %}</div>
+          <div class="text-slate-400">{{ u.full_name or ((u.first_name or '') ~ ' ' ~ (u.last_name or '')) }}</div>
         </td>
         <td class="py-3 uppercase font-mono text-blue-300">{{ u.language_code }}</td>
         <td class="py-3 font-mono font-bold text-emerald-400">${{ u.balance_usd | fmt_usd }}</td>

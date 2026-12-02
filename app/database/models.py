@@ -34,10 +34,14 @@ class User(Base, TimestampMixin):
     __table_args__ = (
         CheckConstraint("balance_usd >= 0", name="balance_usd_non_negative"),
         CheckConstraint("balance_irt >= 0", name="balance_irt_non_negative"),
+        CheckConstraint("telegram_id IS NOT NULL OR email IS NOT NULL", name="user_identity_present"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, index=True, nullable=True)
+    email: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    full_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     username: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     first_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     last_name: Mapped[str | None] = mapped_column(String(128), nullable=True)

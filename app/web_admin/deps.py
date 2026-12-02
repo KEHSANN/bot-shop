@@ -62,6 +62,8 @@ logger = get_logger(__name__)
 
 ADMIN_COOKIE_NAME = "shopbot_admin_token"
 CSRF_COOKIE_NAME = "shopbot_csrf_sid"
+CUSTOMER_COOKIE_NAME = "shopbot_customer_token"
+CUSTOMER_CSRF_COOKIE_NAME = "shopbot_customer_csrf_sid"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 MINIAPP_HEADER_NAME = "X-Telegram-Init-Data"
 
@@ -90,13 +92,26 @@ class MiniAppPrincipal(BaseModel):
     user: UserDTO | None = None
 
 
+class CustomerPrincipal(BaseModel):
+    """Authenticated web storefront customer identity extracted from customer JWT."""
+
+    sub: str
+    user_id: int
+    email: str | None = None
+    full_name: str | None = None
+    telegram_id: int | None = None
+    language_code: str = "fa"
+    csrf_sid: str
+    user: UserDTO | None = None
+
+
 @runtime_checkable
 class BotNotifierProtocol(Protocol):
     """Protocol for outbound Telegram user notifications triggered from Web Admin actions."""
 
     async def send_direct_message(
         self,
-        telegram_id: int,
+        telegram_id: int | None,
         text: str,
         *,
         photo_bytes: bytes | None = None,
@@ -112,12 +127,14 @@ class DefaultBotNotifier:
 
     async def send_direct_message(
         self,
-        telegram_id: int,
+        telegram_id: int | None,
         text: str,
         *,
         photo_bytes: bytes | None = None,
         photo_filename: str | None = None,
     ) -> bool:
+        if telegram_id is None or telegram_id <= 0:
+            return False
         if self._bot is None:
             logger.info("Bot instance not active; skipping Telegram notification to %s", telegram_id)
             return False
@@ -922,3 +939,205 @@ async def get_miniapp_principal(
         language_code=lang_code,
         user=user_dto,
     )
+
+
+# ---------------------------------------------------------------------------
+# Public Web Storefront Customer JWT & CSRF Authentication Dependencies
+# ---------------------------------------------------------------------------
+def extract_customer_token_from_request(request: Request) -> str | None:
+    """Extract customer JWT from dedicated customer HttpOnly cookie or Authorization Bearer."""
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    cookie_token = request.cookies.get(CUSTOMER_COOKIE_NAME)
+    if cookie_token:
+        return cookie_token.strip()
+    return None
+
+
+def get_or_init_customer_csrf_sid(
+    request: Request,
+    customer: CustomerPrincipal | None = None,
+) -> str:
+    """Resolve CSRF session ID bound strictly to the web customer session or pre-auth cookie."""
+    if customer is not None and customer.csrf_sid:
+        request.state.customer_csrf_sid = customer.csrf_sid
+        return customer.csrf_sid
+    existing = getattr(request.state, "customer_csrf_sid", None)
+    if existing:
+        return str(existing)
+    cookie_sid = request.cookies.get(CUSTOMER_CSRF_COOKIE_NAME, "").strip()
+    if cookie_sid and len(cookie_sid) >= 16:
+        request.state.customer_csrf_sid = cookie_sid
+        return cookie_sid
+    fresh_sid = secrets.token_hex(16)
+    request.state.customer_csrf_sid = fresh_sid
+    request.state.customer_csrf_sid_is_new = True
+    return fresh_sid
+
+
+def issue_customer_csrf_token(
+    request: Request,
+    settings: Settings,
+    customer: CustomerPrincipal | None = None,
+) -> str:
+    """Generate HMAC CSRF token bound to the current storefront customer session."""
+    sid = get_or_init_customer_csrf_sid(request, customer)
+    return generate_csrf_token(settings.effective_csrf_secret, sid)
+
+
+async def try_get_current_customer(
+    request: Request,
+    settings: Settings,
+    user_service: UserServiceProtocol | None = None,
+) -> CustomerPrincipal | None:
+    """Authenticate web storefront customer without raising if logged out; enforces not blocked."""
+    cached = getattr(request.state, "customer", None)
+    if isinstance(cached, CustomerPrincipal):
+        return cached
+
+    token = extract_customer_token_from_request(request)
+    if not token:
+        return None
+    try:
+        claims = verify_access_token(
+            token,
+            settings.JWT_SECRET_KEY,
+            algorithm=settings.JWT_ALGORITHM,
+        )
+    except AuthenticationError:
+        return None
+    if claims.get("role") != "customer":
+        return None
+
+    try:
+        user_id = int(claims.get("user_id") or 0)
+    except (TypeError, ValueError):
+        return None
+    if user_id <= 0:
+        return None
+
+    svc = user_service or await try_resolve_optional_service(request, get_user_service, settings=settings)
+    user_dto: UserDTO | None = None
+    if svc is not None:
+        try:
+            user_dto = await svc.get_by_id(user_id)
+        except Exception:
+            return None
+        if user_dto.is_blocked:
+            raise UserBlockedError("User account is blocked")
+
+    sub = str(claims.get("sub") or f"web:{user_id}")
+    csrf_sid = str(claims.get("csrf_sid") or sub)
+    principal = CustomerPrincipal(
+        sub=sub,
+        user_id=user_id,
+        email=user_dto.email if user_dto else claims.get("email"),
+        full_name=user_dto.full_name if user_dto else claims.get("full_name"),
+        telegram_id=user_dto.telegram_id if user_dto else None,
+        language_code=user_dto.language_code if user_dto else "fa",
+        csrf_sid=csrf_sid,
+        user=user_dto,
+    )
+    request.state.customer = principal
+    return principal
+
+
+async def get_current_customer(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+    user_service: UserServiceProtocol = Depends(get_user_service),
+) -> CustomerPrincipal:
+    """Require an authenticated storefront customer JWT."""
+    principal = await try_get_current_customer(request, settings, user_service=user_service)
+    if principal is None:
+        raise AuthenticationError("Customer authentication required")
+    return principal
+
+
+async def verify_customer_request_csrf(
+    request: Request,
+    settings: Settings,
+    customer: CustomerPrincipal | None = None,
+) -> None:
+    """Validate HMAC CSRF token on customer storefront state-changing requests."""
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return
+
+    provided_token = await extract_submitted_csrf_token(request)
+    if not provided_token:
+        raise AuthorizationError("Missing CSRF token", code="csrf_missing")
+
+    candidate_sids: list[str] = []
+    if customer is not None and customer.csrf_sid:
+        candidate_sids.append(customer.csrf_sid)
+    cookie_sid = request.cookies.get(CUSTOMER_CSRF_COOKIE_NAME, "").strip()
+    if cookie_sid and cookie_sid not in candidate_sids:
+        candidate_sids.append(cookie_sid)
+    if customer is not None and customer.sub not in candidate_sids:
+        candidate_sids.append(customer.sub)
+
+    if not candidate_sids:
+        raise AuthorizationError("Missing CSRF session binding", code="csrf_session_missing")
+
+    secret = settings.effective_csrf_secret
+    if not any(verify_csrf_token(provided_token, secret, sid) for sid in candidate_sids):
+        raise AuthorizationError("Invalid or expired CSRF token", code="csrf_invalid")
+
+
+async def require_customer_csrf(
+    request: Request,
+    customer: CustomerPrincipal = Depends(get_current_customer),
+    settings: Settings = Depends(get_app_settings),
+) -> CustomerPrincipal:
+    """Authenticate customer and enforce CSRF token on mutating storefront calls."""
+    await verify_customer_request_csrf(request, settings, customer=customer)
+    return customer
+
+
+async def require_customer_preauth_csrf(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> None:
+    """Verify HMAC CSRF token on customer register/login requests."""
+    customer = await try_get_current_customer(request, settings)
+    await verify_customer_request_csrf(request, settings, customer=customer)
+
+
+def attach_customer_auth_cookies(
+    response: Response,
+    request: Request,
+    *,
+    access_token: str,
+    csrf_sid: str,
+    expires_minutes: int,
+) -> None:
+    """Set HttpOnly SameSite JWT and CSRF session cookies for web customers."""
+    secure = is_request_https(request)
+    max_age = expires_minutes * 60
+    response.set_cookie(
+        key=CUSTOMER_COOKIE_NAME,
+        value=access_token,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+    response.set_cookie(
+        key=CUSTOMER_CSRF_COOKIE_NAME,
+        value=csrf_sid,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+
+
+def clear_customer_auth_cookies(response: Response) -> None:
+    """Expire customer auth and CSRF cookies on logout."""
+    response.delete_cookie(key=CUSTOMER_COOKIE_NAME, path="/")
+    response.delete_cookie(key=CUSTOMER_CSRF_COOKIE_NAME, path="/")

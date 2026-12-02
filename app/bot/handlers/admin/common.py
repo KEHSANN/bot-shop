@@ -180,9 +180,9 @@ async def render_i18n_template(
         return template
 
 
-async def notify_user_dm(bot: Bot | None, telegram_id: int, html_text: str) -> bool:
+async def notify_user_dm(bot: Bot | None, telegram_id: int | None, html_text: str) -> bool:
     """Send an HTML notification DM to a customer without failing the admin transaction."""
-    if bot is None or telegram_id <= 0:
+    if bot is None or telegram_id is None or telegram_id <= 0:
         return False
     try:
         await bot.send_message(

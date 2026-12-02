@@ -249,7 +249,8 @@ async def user_toggle_block(
         return JSONResponse({"ok": True, "user": updated_user.model_dump(mode="json")})
 
     state_label = "blocked" if updated_user.is_blocked else "unblocked"
-    q = urlencode({"msg": f"User {updated_user.telegram_id} {state_label}"})
+    ident = updated_user.email or updated_user.telegram_id or f"#{updated_user.id}"
+    q = urlencode({"msg": f"User {ident} {state_label}"})
     return RedirectResponse(url=f"/admin/users/{user_id}?{q}", status_code=303)
 
 
