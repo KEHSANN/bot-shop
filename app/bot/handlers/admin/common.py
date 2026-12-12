@@ -9,7 +9,10 @@ from typing import Any
 from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+
+from app.bot.keyboards.common_kb import AdmCB
 
 from app.config import get_settings
 from app.core.constants import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
@@ -231,3 +234,181 @@ def safe_str(val: Any, default: str = "-") -> str:
     if val is None or str(val) == "":
         return default
     return escape_html(str(val))
+
+
+# ---------------------------------------------------------------------------
+# Contextual Admin Back-Navigation Stack (stored in FSM data)
+# ---------------------------------------------------------------------------
+ADMIN_NAV_STACK_KEY = "_admin_nav_stack"
+ADMIN_NAV_CURRENT_KEY = "_admin_nav_current"
+_MAX_NAV_STACK = 15
+
+
+def _make_nav_entry(sec: str, act: str, target_id: int = 0, page: int = 0) -> dict[str, Any]:
+    return {"sec": str(sec), "act": str(act), "id": int(target_id), "page": int(page)}
+
+
+def format_nav_back_label(entry: dict[str, Any]) -> str:
+    """Build a human-friendly Back button label describing the exact previous screen."""
+    sec = str(entry.get("sec") or "")
+    act = str(entry.get("act") or "")
+    tid = int(entry.get("id") or 0)
+    if sec == "usr":
+        if act == "view":
+            return "🔙 Back to Customer"
+        if act == "orders":
+            return "🔙 Back to Customer Orders"
+        if act == "deposits":
+            return "🔙 Back to Customer Deposits"
+        if act == "tickets":
+            return "🔙 Back to Customer Tickets"
+        if act in {"list", "blocked"}:
+            return "🔙 Back to Users List"
+        return "🔙 Back to Users"
+    if sec == "ord":
+        if act == "view" and tid > 0:
+            return f"🔙 Back to Order #{tid}"
+        if act == "pending":
+            return "🔙 Back to Pending Orders"
+        return "🔙 Back to Orders"
+    if sec == "pay":
+        if act == "view" and tid > 0:
+            return f"🔙 Back to Payment #{tid}"
+        if act in {"q_pending", "q_approved", "q_rejected"}:
+            return "🔙 Back to Payments Queue"
+        return "🔙 Back to Payments"
+    if sec == "sup":
+        if act == "view" and tid > 0:
+            return f"🔙 Back to Ticket #{tid}"
+        if act in {"open", "answered", "closed", "all"}:
+            return "🔙 Back to Tickets"
+        return "🔙 Back to Support"
+    if sec == "dash":
+        return "🔙 Back to Dashboard"
+    if sec == "cat":
+        return "🔙 Back to Catalog"
+    return "🔙 Back"
+
+
+async def clear_admin_fsm_preserving_nav(state: FSMContext | None) -> None:
+    """Exit any active AdminStates input prompt while preserving the navigation history stack."""
+    if state is None:
+        return
+    fsm_data = await state.get_data()
+    nav_stack = fsm_data.get(ADMIN_NAV_STACK_KEY)
+    nav_current = fsm_data.get(ADMIN_NAV_CURRENT_KEY)
+    await state.clear()
+    preserved: dict[str, Any] = {}
+    if isinstance(nav_stack, list) and nav_stack:
+        preserved[ADMIN_NAV_STACK_KEY] = nav_stack
+    if isinstance(nav_current, dict):
+        preserved[ADMIN_NAV_CURRENT_KEY] = nav_current
+    if preserved:
+        await state.update_data(**preserved)
+
+
+async def nav_reset_to(
+    state: FSMContext | None,
+    *,
+    sec: str,
+    act: str,
+    target_id: int = 0,
+    page: int = 0,
+) -> None:
+    """Clear FSM state and reset navigation stack to a top-level admin screen."""
+    if state is None:
+        return
+    await state.clear()
+    await state.update_data(
+        **{
+            ADMIN_NAV_STACK_KEY: [],
+            ADMIN_NAV_CURRENT_KEY: _make_nav_entry(sec, act, target_id, page),
+        }
+    )
+
+
+async def nav_enter(
+    state: FSMContext | None,
+    *,
+    sec: str,
+    act: str,
+    target_id: int = 0,
+    page: int = 0,
+    is_back: bool = False,
+    replace_sibling_acts: set[str] | None = None,
+) -> None:
+    """Record navigation to an admin screen, pushing the previous screen onto the stack."""
+    if state is None:
+        return
+    fsm_data = await state.get_data()
+    raw_stack = fsm_data.get(ADMIN_NAV_STACK_KEY)
+    stack: list[dict[str, Any]] = list(raw_stack) if isinstance(raw_stack, list) else []
+    current = fsm_data.get(ADMIN_NAV_CURRENT_KEY)
+    target = _make_nav_entry(sec, act, target_id, page)
+
+    if not is_back and isinstance(current, dict) and current != target:
+        same_paginated_list = (
+            current.get("sec") == target["sec"]
+            and current.get("act") == target["act"]
+            and int(current.get("id") or 0) == target["id"]
+        )
+        same_sibling_tab = bool(
+            replace_sibling_acts
+            and current.get("sec") == target["sec"]
+            and current.get("act") in replace_sibling_acts
+            and target["act"] in replace_sibling_acts
+        )
+        if not same_paginated_list and not same_sibling_tab:
+            if not stack or stack[-1] != current:
+                stack.append(current)
+            if len(stack) > _MAX_NAV_STACK:
+                stack = stack[-_MAX_NAV_STACK:]
+
+    await state.update_data(
+        **{
+            ADMIN_NAV_STACK_KEY: stack,
+            ADMIN_NAV_CURRENT_KEY: target,
+        }
+    )
+
+
+async def nav_pop(state: FSMContext | None) -> dict[str, Any] | None:
+    """Pop and return the exact previous admin screen from the navigation stack."""
+    if state is None:
+        return None
+    fsm_data = await state.get_data()
+    raw_stack = fsm_data.get(ADMIN_NAV_STACK_KEY)
+    stack: list[dict[str, Any]] = list(raw_stack) if isinstance(raw_stack, list) else []
+    if not stack:
+        return None
+    previous = stack.pop()
+    await state.update_data(
+        **{
+            ADMIN_NAV_STACK_KEY: stack,
+            ADMIN_NAV_CURRENT_KEY: previous,
+        }
+    )
+    return previous
+
+
+async def nav_back_button_args(
+    state: FSMContext | None,
+    *,
+    default_sec: str,
+    default_act: str,
+    default_id: int = 0,
+    default_page: int = 0,
+    default_label: str = "🔙 Back",
+) -> tuple[str, str]:
+    """Return (callback_data, label) using the live nav stack when available, else fallback."""
+    if state is not None:
+        fsm_data = await state.get_data()
+        raw_stack = fsm_data.get(ADMIN_NAV_STACK_KEY)
+        if isinstance(raw_stack, list) and raw_stack:
+            top = raw_stack[-1]
+            if isinstance(top, dict):
+                return AdmCB(sec="nav", act="back").pack(), format_nav_back_label(top)
+    return (
+        AdmCB(sec=default_sec, act=default_act, id=default_id, page=default_page).pack(),
+        default_label,
+    )

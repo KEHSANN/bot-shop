@@ -11,9 +11,13 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot.handlers.admin.common import (
+    clear_admin_fsm_preserving_nav,
     fmt_dt,
     get_optional_service,
     get_service,
+    nav_back_button_args,
+    nav_enter,
+    nav_reset_to,
     notify_user_dm,
     parse_positive_decimal,
     render_i18n_template,
@@ -111,7 +115,13 @@ async def _render_product_card(target: CallbackQuery | Message, prod_id: int, da
     await safe_edit_or_send(target, text, reply_markup=build_product_detail_kb(prod))
 
 
-async def _render_order_card(target: CallbackQuery | Message, order_id: int, data: dict[str, Any]) -> None:
+async def _render_order_card(
+    target: CallbackQuery | Message,
+    order_id: int,
+    data: dict[str, Any],
+    *,
+    state: FSMContext | None = None,
+) -> None:
     try:
         shop_service = get_service(data, "shop_service")
         order = await shop_service.get_order_detail(order_id, decrypt_items=False)
@@ -128,12 +138,22 @@ async def _render_order_card(target: CallbackQuery | Message, order_id: int, dat
         f"🛡 Admin Note: {escape_html(order.fulfillment_note or '-')}\n"
         f"🕒 Created: <code>{fmt_dt(order.created_at)}</code>"
     )
-    await safe_edit_or_send(target, text, reply_markup=build_order_detail_kb(order))
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="ord",
+        default_act="list",
+        default_label="🔙 Back to Orders",
+    )
+    await safe_edit_or_send(
+        target,
+        text,
+        reply_markup=build_order_detail_kb(order, back_cb=back_cb, back_label=back_label),
+    )
 
 
 @router.callback_query(AdmCB.filter((F.sec == "cat") & (F.act == "menu")))
 async def cb_catalog_menu(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.clear()
+    await nav_reset_to(state, sec="cat", act="menu")
     await safe_edit_or_send(
         callback,
         "📦 <b>Catalog, Stock &amp; Dual-Layer Color Manager</b>\n\nSelect a management section:",
@@ -606,24 +626,55 @@ async def msg_product_stock_upload(
         )
 
 
-@router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act.in_({"list", "pending"}))))
-async def cb_orders_list(callback: CallbackQuery, callback_data: AdmCB, state: FSMContext, **data: Any) -> None:
-    await state.clear()
-    status_filter = OrderStatus.PENDING_FULFILLMENT if callback_data.act == "pending" else None
+async def _render_orders_list(
+    target: CallbackQuery | Message,
+    act: str,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
+) -> None:
+    await clear_admin_fsm_preserving_nav(state)
+    await nav_enter(
+        state,
+        sec="ord",
+        act=act,
+        target_id=0,
+        page=0,
+        is_back=is_back,
+        replace_sibling_acts={"list", "pending"},
+    )
+    status_filter = OrderStatus.PENDING_FULFILLMENT if act == "pending" else None
     try:
         shop_service = get_service(data, "shop_service")
         orders = await shop_service.list_orders(status=status_filter, limit=25)
     except ShopBotError as exc:
-        await safe_edit_or_send(callback, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="cat", act="menu"))
+        await safe_edit_or_send(target, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="cat", act="menu"))
         return
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="cat",
+        default_act="menu",
+        default_label="🔙 Back to Catalog Menu",
+    )
     title = "⏳ <b>Pending Manual Orders</b>" if status_filter else "📋 <b>Recent Orders</b>"
-    await safe_edit_or_send(callback, title, reply_markup=build_orders_list_kb(orders, filter_act=callback_data.act))
+    await safe_edit_or_send(
+        target,
+        title,
+        reply_markup=build_orders_list_kb(orders, filter_act=act, back_cb=back_cb, back_label=back_label),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act.in_({"list", "pending"}))))
+async def cb_orders_list(callback: CallbackQuery, callback_data: AdmCB, state: FSMContext, **data: Any) -> None:
+    await _render_orders_list(callback, callback_data.act, state, data)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act == "view")))
 async def cb_order_view(callback: CallbackQuery, callback_data: AdmCB, state: FSMContext, **data: Any) -> None:
-    await state.clear()
-    await _render_order_card(callback, callback_data.id, data)
+    await clear_admin_fsm_preserving_nav(state)
+    await nav_enter(state, sec="ord", act="view", target_id=callback_data.id)
+    await _render_order_card(callback, callback_data.id, data, state=state)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act == "fulfill")))
@@ -658,7 +709,7 @@ async def msg_order_fulfill_commit(
             fulfillment_note=note,
         )
     except ShopBotError as exc:
-        await state.clear()
+        await clear_admin_fsm_preserving_nav(state)
         await safe_edit_or_send(
             message,
             f"⚠️ {escape_html(exc.message)}",
@@ -666,7 +717,7 @@ async def msg_order_fulfill_commit(
         )
         return
 
-    await state.clear()
+    await clear_admin_fsm_preserving_nav(state)
     active_bot = bot or message.bot
     user_service = get_optional_service(data, "user_service")
     if active_bot is not None and user_service is not None:
@@ -683,13 +734,14 @@ async def msg_order_fulfill_commit(
         except ShopBotError as exc:
             logger.warning("Failed to notify user on order fulfill: %s", exc)
 
-    await _render_order_card(message, order.id, data)
+    await _render_order_card(message, order.id, data, state=state)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act == "refund")))
 async def cb_order_refund(
     callback: CallbackQuery,
     callback_data: AdmCB,
+    state: FSMContext,
     bot: Bot | None = None,
     **data: Any,
 ) -> None:
@@ -719,4 +771,4 @@ async def cb_order_refund(
             logger.warning("Failed to notify user on order refund: %s", exc)
 
     await safe_answer_callback(callback, "Order refunded.")
-    await _render_order_card(callback, order.id, data)
+    await _render_order_card(callback, order.id, data, state=state)

@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import html
 import json
+import re
 import secrets
 import struct
 import time
@@ -372,3 +373,191 @@ def verify_telegram_link_token(token: str, secret: str) -> tuple[int, str, int] 
     if not hmac.compare_digest(sig, expected_sig):
         return None
     return user_id, nonce, exp
+
+
+_GMAIL_ADDR_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@gmail\.com(?![A-Za-z0-9.-])",
+    re.IGNORECASE,
+)
+_ANY_EMAIL_RE = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+_GMAIL_PIPE_TEMPLATE_RE = re.compile(
+    r"[A-Za-z0-9._%+-]+@gmail\.com(?:\s*\|\s*[^\s|`<>]+)+",
+    re.IGNORECASE,
+)
+
+
+def _extract_expected_format_template(
+    manual_prompts_json: dict[str, str] | None,
+    lang: str,
+) -> str | None:
+    """Extract an inline pipe format example (e.g. email@gmail.com|password|2FA_32_character) from prompts."""
+    prompts = manual_prompts_json or {}
+    candidates: list[str] = []
+    if lang in prompts and prompts[lang]:
+        candidates.append(str(prompts[lang]))
+    for fallback in ("fa", "en"):
+        if fallback in prompts and prompts[fallback] and str(prompts[fallback]) not in candidates:
+            candidates.append(str(prompts[fallback]))
+    for val in prompts.values():
+        if val and str(val) not in candidates:
+            candidates.append(str(val))
+
+    for text in candidates:
+        m = _GMAIL_PIPE_TEMPLATE_RE.search(text)
+        if m:
+            return re.sub(r"\s*\|\s*", "|", m.group(0).strip())
+    return None
+
+
+def validate_manual_fulfillment_input(
+    raw_input: str,
+    *,
+    manual_prompts_json: dict[str, str] | None = None,
+    manual_prompt_key: str | None = None,
+    rules_json: dict[str, str] | None = None,
+    lang: str = "fa",
+) -> tuple[bool, str | None, str | None]:
+    """Validate customer activation input before registering a manual order.
+
+    Returns ``(is_valid, html_error_message, plain_error_message)``:
+    - Products whose prompt specifies a Gmail pipe template (e.g.
+      ``email@gmail.com|password|2FA_32_character``) require every non-empty line
+      to contain a valid ``@gmail.com`` address and all pipe-separated fields.
+    - Products mentioning ``gmail`` / ``جیمیل`` require a valid ``@gmail.com`` address.
+    - Products mentioning generic ``email`` / ``ایمیل`` or using the default
+      ``shop.manual_input_prompt`` require a valid email address.
+    """
+    cleaned = (raw_input or "").strip()
+    prompts = manual_prompts_json or {}
+    rules = rules_json or {}
+    prompt_corpus = "\n".join(str(v) for v in prompts.values() if v)
+    rules_corpus = "\n".join(str(v) for v in rules.values() if v)
+    key_str = (manual_prompt_key or "").strip()
+    combined_lower = f"{key_str}\n{prompt_corpus}\n{rules_corpus}".lower()
+
+    pipe_template = _extract_expected_format_template(prompts, lang)
+    requires_gmail = bool(pipe_template) or ("gmail" in combined_lower) or ("جیمیل" in combined_lower)
+    requires_any_email = (
+        requires_gmail
+        or ("email" in combined_lower)
+        or ("e-mail" in combined_lower)
+        or ("ایمیل" in combined_lower)
+        or key_str == "shop.manual_input_prompt"
+    )
+
+    if not cleaned:
+        fmt_hint = pipe_template or ("example@gmail.com" if requires_gmail else "example@gmail.com")
+        if lang == "fa":
+            html_msg = (
+                "❌ <b>سفارش شما ثبت نشد!</b>\n\n"
+                "اطلاعات فعال‌سازی ارسال نشده است. لطفاً جیمیل و اطلاعات خواسته‌شده را طبق فرمت زیر دوباره ارسال کنید:\n\n"
+                f"<code>{escape_html(fmt_hint)}</code>\n\n"
+                "<i>موجودی کیف پول شما کسر نشده است. پس از ارسال صحیح، سفارش ثبت می‌شود.</i>"
+            )
+            plain_msg = f"سفارش ثبت نشد. لطفاً اطلاعات را با فرمت صحیح وارد کنید: {fmt_hint}"
+        else:
+            html_msg = (
+                "❌ <b>Order was NOT placed!</b>\n\n"
+                "Please enter your activation details using the required format below and try again:\n\n"
+                f"<code>{escape_html(fmt_hint)}</code>\n\n"
+                "<i>Your wallet was not charged. Your order will be registered once valid details are submitted.</i>"
+            )
+            plain_msg = f"Order was not placed. Please enter valid details in the format: {fmt_hint}"
+        return False, html_msg, plain_msg
+
+    if pipe_template:
+        expected_parts = len(pipe_template.split("|"))
+        lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+        valid = bool(lines)
+        for line in lines:
+            parts = [p.strip() for p in line.split("|")]
+            if len(parts) < expected_parts:
+                valid = False
+                break
+            if any(not p for p in parts[:expected_parts]):
+                valid = False
+                break
+            if not _GMAIL_ADDR_RE.fullmatch(parts[0]):
+                valid = False
+                break
+        if not valid:
+            if lang == "fa":
+                html_msg = (
+                    "❌ <b>سفارش شما ثبت نشد!</b>\n\n"
+                    "جیمیل یا فرمت اطلاعات ارسالی معتبر نیست. لطفاً <b>جیمیل معتبر (@gmail.com)</b> "
+                    "و اطلاعات فعال‌سازی را دقیقاً مطابق فرمت زیر دوباره ارسال کنید:\n\n"
+                    f"<code>{escape_html(pipe_template)}</code>\n\n"
+                    "<i>موجودی کیف پول شما کسر نشده است. پس از ارسال صحیح، سفارش ثبت می‌شود.</i>"
+                )
+                plain_msg = (
+                    "سفارش شما ثبت نشد! لطفاً جیمیل معتبر (@gmail.com) و اطلاعات فعال‌سازی را "
+                    f"دقیقاً مطابق فرمت زیر وارد کنید:\n{pipe_template}"
+                )
+            else:
+                html_msg = (
+                    "❌ <b>Order was NOT placed!</b>\n\n"
+                    "A valid <b>@gmail.com</b> address and the exact required format are mandatory. "
+                    "Please submit again using this format:\n\n"
+                    f"<code>{escape_html(pipe_template)}</code>\n\n"
+                    "<i>Your wallet was not charged. Your order will be registered once valid details are submitted.</i>"
+                )
+                plain_msg = (
+                    "Order was not placed! Please enter a valid @gmail.com address using this format: "
+                    f"{pipe_template}"
+                )
+            return False, html_msg, plain_msg
+        return True, None, None
+
+    if requires_gmail:
+        if not _GMAIL_ADDR_RE.search(cleaned):
+            fmt_hint = "example@gmail.com"
+            if lang == "fa":
+                html_msg = (
+                    "❌ <b>سفارش شما ثبت نشد!</b>\n\n"
+                    "لطفاً آدرس <b>جیمیل معتبر (@gmail.com)</b> خود را وارد کرده و دوباره ارسال کنید.\n\n"
+                    f"فرمت صحیح:\n<code>{fmt_hint}</code>\n\n"
+                    "<i>موجودی کیف پول شما کسر نشده است.</i>"
+                )
+                plain_msg = (
+                    "سفارش شما ثبت نشد! لطفاً آدرس جیمیل معتبر (@gmail.com) را وارد کنید. "
+                    f"فرمت صحیح: {fmt_hint}"
+                )
+            else:
+                html_msg = (
+                    "❌ <b>Order was NOT placed!</b>\n\n"
+                    "Please include a valid <b>@gmail.com</b> address and submit again.\n\n"
+                    f"Required format:\n<code>{fmt_hint}</code>\n\n"
+                    "<i>Your wallet was not charged.</i>"
+                )
+                plain_msg = (
+                    f"Order was not placed! Please enter a valid @gmail.com address (format: {fmt_hint})."
+                )
+            return False, html_msg, plain_msg
+        return True, None, None
+
+    if requires_any_email:
+        if not _ANY_EMAIL_RE.search(cleaned):
+            fmt_hint = "example@gmail.com"
+            if lang == "fa":
+                html_msg = (
+                    "❌ <b>سفارش شما ثبت نشد!</b>\n\n"
+                    "لطفاً ایمیل / جیمیل معتبر خود را وارد کرده و دوباره ارسال کنید.\n\n"
+                    f"فرمت صحیح:\n<code>{fmt_hint}</code>\n\n"
+                    "<i>موجودی کیف پول شما کسر نشده است.</i>"
+                )
+                plain_msg = (
+                    f"سفارش شما ثبت نشد! لطفاً ایمیل / جیمیل معتبر خود را وارد کنید (فرمت صحیح: {fmt_hint})."
+                )
+            else:
+                html_msg = (
+                    "❌ <b>Order was NOT placed!</b>\n\n"
+                    "Please enter a valid email / Gmail address and submit again.\n\n"
+                    f"Required format:\n<code>{fmt_hint}</code>\n\n"
+                    "<i>Your wallet was not charged.</i>"
+                )
+                plain_msg = (
+                    f"Order was not placed! Please enter a valid email address (format: {fmt_hint})."
+                )
+            return False, html_msg, plain_msg
+
+    return True, None, None

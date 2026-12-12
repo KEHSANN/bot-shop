@@ -9,7 +9,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from app.bot.handlers.admin.common import get_service, safe_edit_or_send
+from app.bot.handlers.admin.common import get_service, nav_reset_to, safe_edit_or_send
 from app.bot.keyboards.admin_kb import (
     build_admin_back_kb,
     build_admin_home_kb,
@@ -62,7 +62,7 @@ async def cb_admin_dashboard(
     **data: Any,
 ) -> None:
     """Render live Dashboard KPIs and low-stock alerts from AnalyticsService."""
-    await state.clear()
+    await nav_reset_to(state, sec="dash", act="view")
     try:
         analytics_service = get_service(data, "analytics_service")
         stats = await analytics_service.get_dashboard_stats()

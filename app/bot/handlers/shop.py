@@ -47,7 +47,7 @@ from app.core.exceptions import (
     ValidationError,
 )
 from app.core.logging import get_logger
-from app.core.security import escape_html, sanitize_username
+from app.core.security import escape_html, sanitize_username, validate_manual_fulfillment_input
 from app.database.models import AppSetting
 from app.locales.i18n import TranslationService
 from app.services.dtos import OrderDTO, ProductDetailDTO, PurchaseRequestDTO, UserDTO
@@ -183,6 +183,7 @@ async def _clear_shop_fsm_if_active(state: FSMContext) -> None:
     current = await state.get_state()
     if current and current.startswith("ShopStates:"):
         await state.set_state(None)
+        await state.update_data(manual_pending_purchase=None, manual_order_id=None)
 
 
 async def _notify_admins_new_manual_order(
@@ -563,6 +564,37 @@ async def msg_custom_qty_input(
     await message.answer(text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
 
+def _product_requires_manual_input(product: ProductDetailDTO) -> bool:
+    if product.delivery_type != DeliveryType.MANUAL:
+        return False
+    has_key = bool(product.manual_prompt_key and product.manual_prompt_key.strip())
+    has_prompts = bool(
+        product.manual_prompts_json
+        and any(str(v).strip() for v in product.manual_prompts_json.values())
+    )
+    return has_key or has_prompts
+
+
+def _build_manual_prompt_kb(
+    *,
+    product_id: int,
+    guide_kb: InlineKeyboardMarkup | None,
+    cancel_text: str,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if guide_kb is not None:
+        rows.extend(guide_kb.inline_keyboard)
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=cancel_text,
+                callback_data=ProdCB(id=product_id, action="view").pack(),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 @router.callback_query(ProdCB.filter(F.action.in_({"buy_usd", "buy_irt"})))
 async def cb_purchase_product(
     callback: CallbackQuery,
@@ -575,7 +607,7 @@ async def cb_purchase_product(
     cms_service: CMSServiceProtocol | None = None,
     settings: Settings | None = None,
 ) -> None:
-    """Execute atomic wallet purchase and deliver credentials or prompt for manual input."""
+    """Execute atomic wallet purchase and deliver credentials or prompt for manual input first."""
     fsm_data = await state.get_data()
     if fsm_data.get("shop_prod_id") == callback_data.id:
         selected_qty = int(fsm_data.get("shop_qty", 1))
@@ -586,6 +618,93 @@ async def cb_purchase_product(
 
     try:
         product = await shop_service.get_product_detail(callback_data.id)
+    except (UserBlockedError, ValidationError, NotFoundError) as exc:
+        await callback.answer(exc.message[:190], show_alert=True)
+        return
+
+    # For manual products requiring activation details (e.g. Gmail / 2FA), collect and
+    # validate customer input BEFORE deducting wallet balance or creating the order.
+    if _product_requires_manual_input(product):
+        if user.is_blocked:
+            await callback.answer("Account is blocked.", show_alert=True)
+            return
+        if not product.is_active:
+            await callback.answer("Product is currently unavailable.", show_alert=True)
+            return
+        if product.manual_stock_count != -1 and product.manual_stock_count < selected_qty:
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_stock", lang, available=max(0, product.manual_stock_count)),
+                show_alert=True,
+            )
+            return
+        try:
+            unit_price = await shop_service.calculate_unit_price(product.id, selected_qty, currency)
+        except (ValidationError, NotFoundError) as exc:
+            await callback.answer(exc.message[:190], show_alert=True)
+            return
+        total_cost = unit_price * selected_qty
+        available_balance = user.balance_irt if currency == Currency.IRT else user.balance_usd
+        if available_balance < total_cost:
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_balance", lang),
+                show_alert=True,
+            )
+            return
+
+        await state.set_state(ShopStates.waiting_manual_input)
+        await state.update_data(
+            manual_order_id=None,
+            manual_pending_purchase={
+                "product_id": product.id,
+                "quantity": selected_qty,
+                "currency": currency.value,
+                "category_id": product.category_id,
+            },
+            manual_category_id=product.category_id,
+        )
+
+        custom_prompt = (
+            product.manual_prompts_json.get(lang)
+            or product.manual_prompts_json.get(DEFAULT_LANGUAGE)
+            or ""
+        ).strip()
+        guide_url = await _resolve_guide_url(cms_service=cms_service, shop_service=shop_service)
+        guide_label = await i18n.get_text("shop.guide_link_label", lang)
+        cancel_text = await i18n.get_text("btn.cancel", lang)
+        if custom_prompt:
+            prompt_body, guide_kb = _render_manual_prompt_html(
+                custom_prompt,
+                guide_url=guide_url,
+                guide_label=guide_label,
+            )
+        else:
+            prompt_body = await i18n.get_text("shop.manual_input_prompt", lang)
+            guide_kb = (
+                InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text=guide_label, url=guide_url)]]
+                )
+                if guide_url
+                else None
+            )
+            if guide_url:
+                prompt_body = f'{prompt_body}\n\n<a href="{escape_html(guide_url)}">{escape_html(guide_label)}</a>'
+
+        title = escape_html(
+            product.titles_json.get(lang) or product.titles_json.get(DEFAULT_LANGUAGE) or product.slug
+        )
+        total_str = format_currency_amount(total_cost, currency, lang_code=lang)
+        header = f"🛍 <b>{title}</b> × <b>{selected_qty}</b> (<b>{escape_html(total_str)}</b>)"
+        text = f"{header}\n\n{prompt_body}"
+        kb = _build_manual_prompt_kb(
+            product_id=product.id,
+            guide_kb=guide_kb,
+            cancel_text=cancel_text,
+        )
+        await _safe_edit_or_send(callback, text, reply_markup=kb)
+        await callback.answer()
+        return
+
+    try:
         result = await shop_service.purchase_product(
             PurchaseRequestDTO(
                 user_id=user.id,
@@ -639,41 +758,6 @@ async def cb_purchase_product(
         await callback.answer()
         return
 
-    if result.order.status == OrderStatus.PENDING_INPUT:
-        await state.set_state(ShopStates.waiting_manual_input)
-        await state.update_data(
-            manual_order_id=result.order.id,
-            manual_category_id=product.category_id,
-        )
-        custom_prompt = (
-            product.manual_prompts_json.get(lang)
-            or product.manual_prompts_json.get(DEFAULT_LANGUAGE)
-            or ""
-        ).strip()
-        guide_url = await _resolve_guide_url(cms_service=cms_service, shop_service=shop_service)
-        guide_label = await i18n.get_text("shop.guide_link_label", lang)
-        if custom_prompt:
-            prompt_body, guide_kb = _render_manual_prompt_html(
-                custom_prompt,
-                guide_url=guide_url,
-                guide_label=guide_label,
-            )
-        else:
-            prompt_body = await i18n.get_text("shop.manual_input_prompt", lang)
-            guide_kb = (
-                InlineKeyboardMarkup(
-                    inline_keyboard=[[InlineKeyboardButton(text=guide_label, url=guide_url)]]
-                )
-                if guide_url
-                else None
-            )
-            if guide_url:
-                prompt_body = f'{prompt_body}\n\n<a href="{escape_html(guide_url)}">{escape_html(guide_label)}</a>'
-        text = f"🧾 <code>{escape_html(result.order.order_number)}</code>\n\n{prompt_body}"
-        await _safe_edit_or_send(callback, text, reply_markup=guide_kb)
-        await callback.answer()
-        return
-
     # OrderStatus.PENDING_FULFILLMENT (manual product without required prompt)
     text = await i18n.get_text(
         "shop.order_pending_fulfillment",
@@ -700,38 +784,133 @@ async def msg_manual_fulfillment_input(
     shop_service: ShopServiceProtocol,
     settings: Settings | None = None,
 ) -> None:
-    """Receive user activation details for a manual fulfillment order and notify admins."""
+    """Validate activation details (including Gmail/format filter), then commit manual order."""
     raw_input = (message.text or message.caption or "").strip()
-    if not raw_input:
-        await message.answer(
-            await i18n.get_text("shop.manual_input_prompt", lang),
-            parse_mode=ParseMode.HTML,
-        )
-        return
-
     fsm_data = await state.get_data()
+    pending = fsm_data.get("manual_pending_purchase")
     order_id = fsm_data.get("manual_order_id")
     category_id = int(fsm_data.get("manual_category_id") or 0)
-    if not order_id:
-        await state.set_state(None)
-        text, kb = await _prepare_categories_view(state, lang, i18n, shop_service)
-        await message.answer(text, reply_markup=kb, parse_mode=ParseMode.HTML)
-        return
 
-    try:
-        order = await shop_service.submit_manual_fulfillment_input(
-            order_id=int(order_id),
-            user_id=user.id,
-            fulfillment_input=raw_input,
-        )
-    except (ValidationError, NotFoundError, InvalidStateTransitionError) as exc:
-        await message.answer(escape_html(exc.message), parse_mode=ParseMode.HTML)
-        if not isinstance(exc, ValidationError):
+    # Deferred manual purchase flow: validate input BEFORE charging wallet or creating order
+    if isinstance(pending, dict) and pending.get("product_id"):
+        product_id = int(pending["product_id"])
+        quantity = int(pending.get("quantity", 1))
+        currency = Currency(str(pending.get("currency", Currency.USD.value)))
+        category_id = int(pending.get("category_id") or category_id)
+
+        try:
+            product = await shop_service.get_product_detail(product_id)
+        except NotFoundError as exc:
             await state.set_state(None)
-        return
+            await state.update_data(manual_pending_purchase=None)
+            await message.answer(escape_html(exc.message), parse_mode=ParseMode.HTML)
+            return
 
-    await state.set_state(None)
-    await state.update_data(manual_order_id=None)
+        is_valid, err_html, _err_plain = validate_manual_fulfillment_input(
+            raw_input,
+            manual_prompts_json=product.manual_prompts_json,
+            manual_prompt_key=product.manual_prompt_key,
+            rules_json=product.rules_json,
+            lang=lang,
+        )
+        if not is_valid:
+            cancel_text = await i18n.get_text("btn.cancel", lang)
+            retry_kb = _build_manual_prompt_kb(
+                product_id=product.id,
+                guide_kb=None,
+                cancel_text=cancel_text,
+            )
+            await message.answer(
+                err_html or await i18n.get_text("shop.manual_input_prompt", lang),
+                reply_markup=retry_kb,
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        try:
+            result = await shop_service.purchase_product(
+                PurchaseRequestDTO(
+                    user_id=user.id,
+                    product_id=product_id,
+                    quantity=quantity,
+                    currency=currency,
+                    fulfillment_input=raw_input,
+                )
+            )
+        except InsufficientStockError as exc:
+            await state.set_state(None)
+            await state.update_data(manual_pending_purchase=None)
+            avail = exc.details.get("available", 0)
+            await message.answer(
+                await i18n.get_text("shop.insufficient_stock", lang, available=avail),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        except InsufficientBalanceError:
+            await state.set_state(None)
+            await state.update_data(manual_pending_purchase=None)
+            await message.answer(
+                await i18n.get_text("shop.insufficient_balance", lang),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        except (UserBlockedError, ValidationError, NotFoundError) as exc:
+            await state.set_state(None)
+            await state.update_data(manual_pending_purchase=None)
+            await message.answer(escape_html(exc.message), parse_mode=ParseMode.HTML)
+            return
+
+        order = result.order
+        await state.set_state(None)
+        await state.update_data(
+            manual_pending_purchase=None,
+            manual_order_id=None,
+            shop_prod_id=product_id,
+            shop_qty=1,
+        )
+    else:
+        # Legacy path for any pre-existing PENDING_INPUT order
+        if not raw_input:
+            await message.answer(
+                await i18n.get_text("shop.manual_input_prompt", lang),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        if not order_id:
+            await state.set_state(None)
+            text, kb = await _prepare_categories_view(state, lang, i18n, shop_service)
+            await message.answer(text, reply_markup=kb, parse_mode=ParseMode.HTML)
+            return
+
+        try:
+            existing_order = await shop_service.get_order_detail(int(order_id), decrypt_items=False)
+            existing_product = await shop_service.get_product_detail(existing_order.product_id)
+            is_valid, err_html, _err_plain = validate_manual_fulfillment_input(
+                raw_input,
+                manual_prompts_json=existing_product.manual_prompts_json,
+                manual_prompt_key=existing_product.manual_prompt_key,
+                rules_json=existing_product.rules_json,
+                lang=lang,
+            )
+            if not is_valid:
+                await message.answer(
+                    err_html or await i18n.get_text("shop.manual_input_prompt", lang),
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            order = await shop_service.submit_manual_fulfillment_input(
+                order_id=int(order_id),
+                user_id=user.id,
+                fulfillment_input=raw_input,
+            )
+        except (ValidationError, NotFoundError, InvalidStateTransitionError) as exc:
+            await message.answer(escape_html(exc.message), parse_mode=ParseMode.HTML)
+            if not isinstance(exc, ValidationError):
+                await state.set_state(None)
+            return
+
+        await state.set_state(None)
+        await state.update_data(manual_order_id=None)
 
     post_kb = build_post_purchase_kb(
         category_id=category_id,

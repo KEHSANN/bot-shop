@@ -12,9 +12,13 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot.handlers.admin.common import (
+    clear_admin_fsm_preserving_nav,
     fmt_dt,
     get_optional_service,
     get_service,
+    nav_back_button_args,
+    nav_enter,
+    nav_reset_to,
     notify_user_dm,
     parse_positive_decimal,
     render_i18n_template,
@@ -25,8 +29,11 @@ from app.bot.handlers.admin.common import (
 from app.bot.keyboards.admin_kb import (
     build_admin_back_kb,
     build_admin_cancel_kb,
+    build_user_deposits_kb,
     build_user_inspection_kb,
     build_user_list_kb,
+    build_user_orders_kb,
+    build_user_tickets_kb,
     build_users_menu_kb,
 )
 from app.bot.keyboards.common_kb import AdmCB
@@ -47,13 +54,17 @@ async def _render_user_card(
     target: CallbackQuery | Message,
     user: UserDTO,
     data: dict[str, Any],
+    *,
+    state: FSMContext | None = None,
 ) -> None:
     """Format and display the User Profile Inspection & Actions Card."""
     payment_service = get_optional_service(data, "payment_service")
     shop_service = get_optional_service(data, "shop_service")
+    support_service = get_optional_service(data, "support_service")
 
     total_deposits = 0
     total_orders = 0
+    total_tickets = 0
     if payment_service is not None:
         try:
             payments = await payment_service.list_payments(user_id=user.id, limit=200)
@@ -66,6 +77,12 @@ async def _render_user_card(
             total_orders = len(orders)
         except Exception as exc:
             logger.debug("Could not fetch user orders count: %s", exc)
+    if support_service is not None and hasattr(support_service, "list_user_tickets"):
+        try:
+            tickets = await support_service.list_user_tickets(user.id, limit=200)
+            total_tickets = len(tickets)
+        except Exception as exc:
+            logger.debug("Could not fetch user tickets count: %s", exc)
 
     full_name = user.full_name or " ".join(part for part in (user.first_name, user.last_name) if part) or "-"
     status_badge = "🚫 <b>Blocked</b>" if user.is_blocked else "🟢 <b>Active</b>"
@@ -85,15 +102,122 @@ async def _render_user_card(
         f"🚦 Status: {status_badge}{admin_badge}\n\n"
         f"💵 USD Balance: <b>${user.balance_usd:,.2f}</b>\n"
         f"💳 IRT Balance: <b>{user.balance_irt:,.0f} تومان</b>\n"
-        f"📥 Total Deposits: <b>{total_deposits}</b> | 🛒 Total Orders: <b>{total_orders}</b>"
+        f"📥 Deposits: <b>{total_deposits}</b> | 🛒 Orders: <b>{total_orders}</b> | 🆘 Tickets: <b>{total_tickets}</b>"
     )
-    await safe_edit_or_send(target, text, reply_markup=build_user_inspection_kb(user))
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="usr",
+        default_act="menu",
+        default_label="🔙 Back to Users",
+    )
+    await safe_edit_or_send(
+        target,
+        text,
+        reply_markup=build_user_inspection_kb(
+            user,
+            total_deposits=total_deposits,
+            total_orders=total_orders,
+            total_tickets=total_tickets,
+            back_cb=back_cb,
+            back_label=back_label,
+        ),
+    )
+
+
+async def _render_user_card_by_id(
+    target: CallbackQuery | Message,
+    user_id: int,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
+) -> None:
+    await clear_admin_fsm_preserving_nav(state)
+    await nav_enter(state, sec="usr", act="view", target_id=user_id, page=0, is_back=is_back)
+    try:
+        user_service = get_service(data, "user_service")
+        user = await user_service.get_by_id(user_id)
+    except ShopBotError as exc:
+        await safe_edit_or_send(
+            target,
+            f"⚠️ {escape_html(exc.message)}",
+            reply_markup=build_admin_back_kb(sec="usr", act="menu"),
+        )
+        return
+    await _render_user_card(target, user, data, state=state)
+
+
+async def _render_users_list(
+    target: CallbackQuery | Message,
+    act: str,
+    page: int,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
+) -> None:
+    await clear_admin_fsm_preserving_nav(state)
+    page = max(0, page)
+    await nav_enter(
+        state,
+        sec="usr",
+        act=act,
+        target_id=0,
+        page=page,
+        is_back=is_back,
+        replace_sibling_acts={"list", "blocked"},
+    )
+    blocked_only = act == "blocked"
+    try:
+        user_service = get_service(data, "user_service")
+        users = await user_service.list_users(
+            limit=_PAGE_SIZE + 1,
+            offset=page * _PAGE_SIZE,
+            blocked_only=blocked_only,
+        )
+    except ShopBotError as exc:
+        await safe_edit_or_send(
+            target,
+            f"⚠️ {escape_html(exc.message)}",
+            reply_markup=build_admin_back_kb(sec="usr", act="menu"),
+        )
+        return
+
+    has_next = len(users) > _PAGE_SIZE
+    visible = users[:_PAGE_SIZE]
+    title = "🚫 <b>Blocked Users</b>" if blocked_only else "👥 <b>Registered Users</b>"
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="usr",
+        default_act="menu",
+        default_label="🔙 Back to Users Menu",
+    )
+    if not visible:
+        await safe_edit_or_send(
+            target,
+            f"{title}\n\nNo matching users found.",
+            reply_markup=build_admin_back_kb(sec="usr", act="menu"),
+        )
+        return
+
+    await safe_edit_or_send(
+        target,
+        f"{title} (Page {page + 1}):",
+        reply_markup=build_user_list_kb(
+            visible,
+            act=act,
+            page=page,
+            has_next=has_next,
+            back_cb=back_cb,
+            back_label=back_label,
+        ),
+    )
 
 
 @router.callback_query(AdmCB.filter((F.sec == "usr") & (F.act == "menu")))
 async def cb_users_menu(callback: CallbackQuery, state: FSMContext) -> None:
     """Display the Member Search & User Management menu."""
-    await state.clear()
+    await nav_reset_to(state, sec="usr", act="menu")
     await safe_edit_or_send(
         callback,
         "👥 <b>Member Search &amp; User Management</b>\n\nChoose an action below:",
@@ -109,40 +233,7 @@ async def cb_users_list(
     **data: Any,
 ) -> None:
     """List all users or blocked users with pagination."""
-    await state.clear()
-    blocked_only = callback_data.act == "blocked"
-    page = max(0, callback_data.page)
-    try:
-        user_service = get_service(data, "user_service")
-        users = await user_service.list_users(
-            limit=_PAGE_SIZE + 1,
-            offset=page * _PAGE_SIZE,
-            blocked_only=blocked_only,
-        )
-    except ShopBotError as exc:
-        await safe_edit_or_send(
-            callback,
-            f"⚠️ {escape_html(exc.message)}",
-            reply_markup=build_admin_back_kb(sec="usr", act="menu"),
-        )
-        return
-
-    has_next = len(users) > _PAGE_SIZE
-    visible = users[:_PAGE_SIZE]
-    title = "🚫 <b>Blocked Users</b>" if blocked_only else "👥 <b>Registered Users</b>"
-    if not visible:
-        await safe_edit_or_send(
-            callback,
-            f"{title}\n\nNo matching users found.",
-            reply_markup=build_admin_back_kb(sec="usr", act="menu"),
-        )
-        return
-
-    await safe_edit_or_send(
-        callback,
-        f"{title} (Page {page + 1}):",
-        reply_markup=build_user_list_kb(visible, act=callback_data.act, page=page, has_next=has_next),
-    )
+    await _render_users_list(callback, callback_data.act, callback_data.page, state, data)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "usr") & (F.act == "search")))
@@ -191,7 +282,7 @@ async def msg_users_search_execute(
         )
         return
 
-    await state.clear()
+    await clear_admin_fsm_preserving_nav(state)
     if not matches:
         await safe_edit_or_send(
             message,
@@ -201,7 +292,8 @@ async def msg_users_search_execute(
         return
 
     if len(matches) == 1:
-        await _render_user_card(message, matches[0], data)
+        await nav_enter(state, sec="usr", act="view", target_id=matches[0].id, page=0)
+        await _render_user_card(message, matches[0], data, state=state)
         return
 
     await safe_edit_or_send(
@@ -219,25 +311,14 @@ async def cb_user_view(
     **data: Any,
 ) -> None:
     """Inspect a specific user's profile card."""
-    await state.clear()
-    try:
-        user_service = get_service(data, "user_service")
-        user = await user_service.get_by_id(callback_data.id)
-    except ShopBotError as exc:
-        await safe_edit_or_send(
-            callback,
-            f"⚠️ {escape_html(exc.message)}",
-            reply_markup=build_admin_back_kb(sec="usr", act="menu"),
-        )
-        return
-
-    await _render_user_card(callback, user, data)
+    await _render_user_card_by_id(callback, callback_data.id, state, data)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "usr") & (F.act == "toggle_ban")))
 async def cb_user_toggle_ban(
     callback: CallbackQuery,
     callback_data: AdmCB,
+    state: FSMContext,
     **data: Any,
 ) -> None:
     """Block or unblock the inspected user immediately."""
@@ -255,7 +336,7 @@ async def cb_user_toggle_ban(
 
     status_txt = "User blocked." if updated.is_blocked else "User unblocked."
     await safe_answer_callback(callback, status_txt, show_alert=False)
-    await _render_user_card(callback, updated, data)
+    await _render_user_card(callback, updated, data, state=state)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "usr") & (F.act.in_({"chg_usd", "ded_usd", "chg_irt", "ded_irt"}))))
@@ -337,7 +418,7 @@ async def msg_user_balance_commit(
             )
         )
     except ShopBotError as exc:
-        await state.clear()
+        await clear_admin_fsm_preserving_nav(state)
         await safe_edit_or_send(
             message,
             f"⚠️ <b>Balance Adjustment Failed:</b> {escape_html(exc.message)}",
@@ -345,7 +426,7 @@ async def msg_user_balance_commit(
         )
         return
 
-    await state.clear()
+    await clear_admin_fsm_preserving_nav(state)
     active_bot = bot or message.bot
     if active_bot is not None:
         amt_str = f"${amount:,.2f} USD" if currency == Currency.USD else f"{amount:,.0f} IRT"
@@ -359,7 +440,7 @@ async def msg_user_balance_commit(
         )
         await notify_user_dm(active_bot, updated_user.telegram_id, notify_text)
 
-    await _render_user_card(message, updated_user, data)
+    await _render_user_card(message, updated_user, data, state=state)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "usr") & (F.act == "dm")))
@@ -375,6 +456,14 @@ async def cb_user_dm_prompt(
         user = await user_service.get_by_id(callback_data.id)
     except ShopBotError as exc:
         await safe_answer_callback(callback, exc.message, show_alert=True)
+        return
+
+    if not user.telegram_id:
+        await safe_answer_callback(
+            callback,
+            "This web customer has not linked a Telegram account yet.",
+            show_alert=True,
+        )
         return
 
     await state.set_state(AdminStates.waiting_direct_message)
@@ -431,7 +520,7 @@ async def msg_user_dm_send(
         ok = False
         logger.warning("DM send failed: %s", exc)
 
-    await state.clear()
+    await clear_admin_fsm_preserving_nav(state)
     back_sec = "usr" if target_user_id else "bc"
     back_act = "view" if target_user_id else "menu"
     status_msg = (
@@ -446,58 +535,260 @@ async def msg_user_dm_send(
     )
 
 
-@router.callback_query(AdmCB.filter((F.sec == "usr") & (F.act.in_({"deposits", "orders", "ledger"}))))
-async def cb_user_history(
-    callback: CallbackQuery,
-    callback_data: AdmCB,
-    **data: Any,
+async def _render_user_deposits(
+    target: CallbackQuery | Message,
+    user_id: int,
+    page: int,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
 ) -> None:
-    """View Deposit History, Order History, or Wallet Ledger for an inspected user."""
-    user_id = callback_data.id
-    kind = callback_data.act
-    lines: list[str] = []
-
+    await clear_admin_fsm_preserving_nav(state)
+    page = max(0, page)
+    await nav_enter(state, sec="usr", act="deposits", target_id=user_id, page=page, is_back=is_back)
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="usr",
+        default_act="view",
+        default_id=user_id,
+        default_label="🔙 Back to Customer",
+    )
     try:
-        if kind == "deposits":
-            payment_service = get_service(data, "payment_service")
-            payments = await payment_service.list_payments(user_id=user_id, limit=15)
-            lines.append(f"💳 <b>Deposit History (User #{user_id})</b>\n")
-            if not payments:
-                lines.append("No deposits found.")
-            for p in payments:
-                amt = f"${p.amount_usd:,.2f}" if p.amount_usd > 0 else f"{p.amount_irt:,.0f} IRT"
-                lines.append(
-                    f"• #{p.id} | {p.payment_category.value} | <b>{amt}</b> | "
-                    f"<code>{p.status.value}</code> | {fmt_dt(p.created_at)}"
-                )
-        elif kind == "orders":
-            shop_service = get_service(data, "shop_service")
-            orders = await shop_service.list_user_orders(user_id, limit=15)
-            lines.append(f"📜 <b>Order History (User #{user_id})</b>\n")
-            if not orders:
-                lines.append("No orders found.")
-            for o in orders:
-                lines.append(
-                    f"• <code>{escape_html(o.order_number)}</code> | x{o.quantity} | "
-                    f"<b>{o.total_amount:,.2f} {o.currency.value}</b> | {o.status.value} | {fmt_dt(o.created_at)}"
-                )
-        else:
-            user_service = get_service(data, "user_service")
-            entries = await user_service.get_wallet_history(user_id, limit=15)
-            lines.append(f"📒 <b>Wallet Ledger (User #{user_id})</b>\n")
-            if not entries:
-                lines.append("No ledger entries found.")
-            for e in entries:
-                sign = "+" if e.change_amount > 0 else ""
-                lines.append(
-                    f"• {e.currency.value}: <b>{sign}{e.change_amount:,.2f}</b> "
-                    f"({e.before_balance:,.2f} → {e.after_balance:,.2f}) | {e.reference_type.value} | {escape_html(e.note or '-')}"
-                )
+        payment_service = get_service(data, "payment_service")
+        payments = await payment_service.list_payments(
+            user_id=user_id,
+            limit=_PAGE_SIZE + 1,
+            offset=page * _PAGE_SIZE,
+        )
+    except ShopBotError as exc:
+        await safe_edit_or_send(
+            target,
+            f"⚠️ {escape_html(exc.message)}",
+            reply_markup=build_user_deposits_kb(user_id, [], back_cb=back_cb, back_label=back_label),
+        )
+        return
+
+    has_next = len(payments) > _PAGE_SIZE
+    visible = payments[:_PAGE_SIZE]
+    lines = [f"💳 <b>Customer #{user_id} Deposits</b> (Page {page + 1})\n"]
+    if not visible:
+        lines.append("No deposits found for this customer.")
+    else:
+        lines.append("Select a deposit below to inspect, view receipt, approve, or reject:\n")
+        for p in visible:
+            amt = f"${p.amount_usd:,.2f}" if p.amount_usd > 0 else f"{p.amount_irt:,.0f} IRT"
+            ref = p.authority_track_id or p.tx_hash or ""
+            ref_part = f" | Ref: <code>{escape_html(ref[:24])}</code>" if ref else ""
+            lines.append(
+                f"• <b>#{p.id}</b> | {p.payment_category.value} | <b>{amt}</b> | "
+                f"<code>{p.status.value}</code>{ref_part} | {fmt_dt(p.created_at)}"
+            )
+
+    await safe_edit_or_send(
+        target,
+        "\n".join(lines)[:3900],
+        reply_markup=build_user_deposits_kb(
+            user_id,
+            visible,
+            page=page,
+            has_next=has_next,
+            back_cb=back_cb,
+            back_label=back_label,
+        ),
+    )
+
+
+async def _render_user_orders(
+    target: CallbackQuery | Message,
+    user_id: int,
+    page: int,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
+) -> None:
+    await clear_admin_fsm_preserving_nav(state)
+    page = max(0, page)
+    await nav_enter(state, sec="usr", act="orders", target_id=user_id, page=page, is_back=is_back)
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="usr",
+        default_act="view",
+        default_id=user_id,
+        default_label="🔙 Back to Customer",
+    )
+    try:
+        shop_service = get_service(data, "shop_service")
+        orders = await shop_service.list_user_orders(
+            user_id,
+            limit=_PAGE_SIZE + 1,
+            offset=page * _PAGE_SIZE,
+        )
+    except ShopBotError as exc:
+        await safe_edit_or_send(
+            target,
+            f"⚠️ {escape_html(exc.message)}",
+            reply_markup=build_user_orders_kb(user_id, [], back_cb=back_cb, back_label=back_label),
+        )
+        return
+
+    has_next = len(orders) > _PAGE_SIZE
+    visible = orders[:_PAGE_SIZE]
+    lines = [f"🛒 <b>Customer #{user_id} Orders</b> (Page {page + 1})\n"]
+    if not visible:
+        lines.append("No orders found for this customer.")
+    else:
+        lines.append("Select an order below to inspect, fulfill, or cancel &amp; refund:\n")
+        for o in visible:
+            amt = (
+                f"{o.total_amount:,.0f} IRT"
+                if o.currency.value == "IRT"
+                else f"${o.total_amount:,.2f} {o.currency.value}"
+            )
+            inp_part = (
+                f"\n  ↳ <code>{escape_html(o.fulfillment_input[:60])}</code>"
+                if o.fulfillment_input
+                else ""
+            )
+            lines.append(
+                f"• <code>{escape_html(o.order_number)}</code> | x{o.quantity} | "
+                f"<b>{amt}</b> | <code>{o.status.value}</code> | {fmt_dt(o.created_at)}{inp_part}"
+            )
+
+    await safe_edit_or_send(
+        target,
+        "\n".join(lines)[:3900],
+        reply_markup=build_user_orders_kb(
+            user_id,
+            visible,
+            page=page,
+            has_next=has_next,
+            back_cb=back_cb,
+            back_label=back_label,
+        ),
+    )
+
+
+async def _render_user_tickets(
+    target: CallbackQuery | Message,
+    user_id: int,
+    page: int,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
+) -> None:
+    await clear_admin_fsm_preserving_nav(state)
+    page = max(0, page)
+    await nav_enter(state, sec="usr", act="tickets", target_id=user_id, page=page, is_back=is_back)
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="usr",
+        default_act="view",
+        default_id=user_id,
+        default_label="🔙 Back to Customer",
+    )
+    try:
+        support_service = get_service(data, "support_service")
+        all_tickets = await support_service.list_user_tickets(user_id, limit=(page + 1) * _PAGE_SIZE + 1)
+    except ShopBotError as exc:
+        await safe_edit_or_send(
+            target,
+            f"⚠️ {escape_html(exc.message)}",
+            reply_markup=build_user_tickets_kb(user_id, [], back_cb=back_cb, back_label=back_label),
+        )
+        return
+
+    start = page * _PAGE_SIZE
+    visible = all_tickets[start : start + _PAGE_SIZE]
+    has_next = len(all_tickets) > start + _PAGE_SIZE
+    lines = [f"🆘 <b>Customer #{user_id} Support Tickets</b> (Page {page + 1})\n"]
+    if not visible:
+        lines.append("No support tickets found for this customer.")
+    else:
+        lines.append("Select a ticket below to read the thread, reply, or close:\n")
+        for t in visible:
+            subj = f" — {escape_html(t.subject[:40])}" if t.subject else ""
+            lines.append(
+                f"• <code>{escape_html(t.ticket_number)}</code> | {t.category.value} | "
+                f"<b>{t.status.value}</b>{subj} | {fmt_dt(t.created_at)}"
+            )
+
+    await safe_edit_or_send(
+        target,
+        "\n".join(lines)[:3900],
+        reply_markup=build_user_tickets_kb(
+            user_id,
+            visible,
+            page=page,
+            has_next=has_next,
+            back_cb=back_cb,
+            back_label=back_label,
+        ),
+    )
+
+
+async def _render_user_ledger(
+    target: CallbackQuery | Message,
+    user_id: int,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
+) -> None:
+    await clear_admin_fsm_preserving_nav(state)
+    await nav_enter(state, sec="usr", act="ledger", target_id=user_id, page=0, is_back=is_back)
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="usr",
+        default_act="view",
+        default_id=user_id,
+        default_label="🔙 Back to Customer",
+    )
+    lines: list[str] = []
+    try:
+        user_service = get_service(data, "user_service")
+        entries = await user_service.get_wallet_history(user_id, limit=15)
+        lines.append(f"📒 <b>Wallet Ledger (User #{user_id})</b>\n")
+        if not entries:
+            lines.append("No ledger entries found.")
+        for e in entries:
+            sign = "+" if e.change_amount > 0 else ""
+            lines.append(
+                f"• {e.currency.value}: <b>{sign}{e.change_amount:,.2f}</b> "
+                f"({e.before_balance:,.2f} → {e.after_balance:,.2f}) | {e.reference_type.value} | {escape_html(e.note or '-')}"
+            )
     except ShopBotError as exc:
         lines = [f"⚠️ {escape_html(exc.message)}"]
 
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
     await safe_edit_or_send(
-        callback,
-        "\n".join(lines),
-        reply_markup=build_admin_back_kb(sec="usr", act="view", target_id=user_id, label="🔙 Back to User Card"),
+        target,
+        "\n".join(lines)[:3900],
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text=back_label, callback_data=back_cb)]]
+        ),
     )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "usr") & (F.act.in_({"deposits", "orders", "tickets", "ledger"}))))
+async def cb_user_history(
+    callback: CallbackQuery,
+    callback_data: AdmCB,
+    state: FSMContext,
+    **data: Any,
+) -> None:
+    """View actionable Deposits, Orders, Support Tickets, or Wallet Ledger for an inspected user."""
+    user_id = callback_data.id
+    kind = callback_data.act
+    page = max(0, callback_data.page)
+    if kind == "deposits":
+        await _render_user_deposits(callback, user_id, page, state, data)
+    elif kind == "orders":
+        await _render_user_orders(callback, user_id, page, state, data)
+    elif kind == "tickets":
+        await _render_user_tickets(callback, user_id, page, state, data)
+    else:
+        await _render_user_ledger(callback, user_id, state, data)

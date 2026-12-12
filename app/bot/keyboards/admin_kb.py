@@ -213,13 +213,15 @@ def build_user_list_kb(
     act: str = "list",
     page: int = 0,
     has_next: bool = False,
+    back_cb: str | None = None,
+    back_label: str | None = None,
 ) -> InlineKeyboardMarkup:
     """Build a paginated list of users leading to their inspection cards."""
     rows: list[list[InlineKeyboardButton]] = []
     for u in users:
         status_icon = "🚫" if u.is_blocked else "🟢"
-        uname = f"@{u.username}" if u.username else (u.first_name or str(u.telegram_id))
-        label = f"{status_icon} {uname} ({u.telegram_id}) | ${u.balance_usd:.2f}"
+        uname = f"@{u.username}" if u.username else (u.first_name or str(u.telegram_id or u.email or u.id))
+        label = f"{status_icon} {uname} ({u.telegram_id or u.id}) | ${u.balance_usd:.2f}"
         rows.append(
             [
                 InlineKeyboardButton(
@@ -250,17 +252,28 @@ def build_user_list_kb(
     rows.append(
         [
             InlineKeyboardButton(
-                text="🔙 Back to Users Menu",
-                callback_data=AdmCB(sec="usr", act="menu").pack(),
+                text=back_label or "🔙 Back to Users Menu",
+                callback_data=back_cb or AdmCB(sec="usr", act="menu").pack(),
             )
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def build_user_inspection_kb(user: UserDTO) -> InlineKeyboardMarkup:
+def build_user_inspection_kb(
+    user: UserDTO,
+    *,
+    total_deposits: int | None = None,
+    total_orders: int | None = None,
+    total_tickets: int | None = None,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
     """Build the User Profile Inspection & Actions Card inline keyboard."""
     ban_label = "✅ Unblock User" if user.is_blocked else "🚫 Block User"
+    dep_label = f"💳 Deposits ({total_deposits})" if total_deposits is not None else "💳 Deposit History"
+    ord_label = f"🛒 Orders ({total_orders})" if total_orders is not None else "📜 Order History"
+    tkt_label = f"🆘 Tickets ({total_tickets})" if total_tickets is not None else "🆘 Support Tickets"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -295,28 +308,206 @@ def build_user_inspection_kb(user: UserDTO) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text="💳 Deposit History",
+                    text=dep_label,
                     callback_data=AdmCB(sec="usr", act="deposits", id=user.id, page=0).pack(),
                 ),
                 InlineKeyboardButton(
-                    text="📜 Order History",
+                    text=ord_label,
                     callback_data=AdmCB(sec="usr", act="orders", id=user.id, page=0).pack(),
                 ),
             ],
             [
                 InlineKeyboardButton(
+                    text=tkt_label,
+                    callback_data=AdmCB(sec="usr", act="tickets", id=user.id, page=0).pack(),
+                ),
+                InlineKeyboardButton(
                     text="📒 Wallet Ledger",
                     callback_data=AdmCB(sec="usr", act="ledger", id=user.id, page=0).pack(),
-                )
+                ),
             ],
             [
                 InlineKeyboardButton(
-                    text="🔙 Back to Users",
-                    callback_data=AdmCB(sec="usr", act="menu").pack(),
+                    text=back_label or "🔙 Back to Users",
+                    callback_data=back_cb or AdmCB(sec="usr", act="menu").pack(),
                 )
             ],
         ]
     )
+
+
+def build_user_orders_kb(
+    user_id: int,
+    orders: Sequence[OrderDTO],
+    *,
+    page: int = 0,
+    has_next: bool = False,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Build clickable per-order inline keyboard for an inspected customer."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for o in orders:
+        icon = (
+            "⏳"
+            if o.status in {OrderStatus.PENDING_FULFILLMENT, OrderStatus.PENDING_INPUT}
+            else ("✅" if o.status == OrderStatus.COMPLETED else "💸")
+        )
+        amt = (
+            f"{o.total_amount:,.0f} IRT"
+            if o.currency.value == "IRT"
+            else f"${o.total_amount:,.2f}"
+        )
+        label = f"{icon} {o.order_number} | x{o.quantity} | {amt}"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label[:60],
+                    callback_data=AdmCB(sec="ord", act="view", id=o.id).pack(),
+                )
+            ]
+        )
+
+    nav_row: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav_row.append(
+            InlineKeyboardButton(
+                text="⬅️ Prev",
+                callback_data=AdmCB(sec="usr", act="orders", id=user_id, page=page - 1).pack(),
+            )
+        )
+    if has_next:
+        nav_row.append(
+            InlineKeyboardButton(
+                text="Next ➡️",
+                callback_data=AdmCB(sec="usr", act="orders", id=user_id, page=page + 1).pack(),
+            )
+        )
+    if nav_row:
+        rows.append(nav_row)
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=back_label or "🔙 Back to Customer",
+                callback_data=back_cb or AdmCB(sec="usr", act="view", id=user_id).pack(),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_user_deposits_kb(
+    user_id: int,
+    payments: Sequence[PaymentDTO],
+    *,
+    page: int = 0,
+    has_next: bool = False,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Build clickable per-payment inline keyboard for an inspected customer."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for p in payments:
+        icon = (
+            "⏳"
+            if p.status == PaymentStatus.PENDING
+            else ("✅" if p.status == PaymentStatus.APPROVED else "❌")
+        )
+        amt = f"${p.amount_usd:,.2f}" if p.amount_usd > 0 else f"{p.amount_irt:,.0f} IRT"
+        label = f"{icon} #{p.id} | {amt} | {p.payment_category.value}"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label[:60],
+                    callback_data=AdmCB(sec="pay", act="view", id=p.id).pack(),
+                )
+            ]
+        )
+
+    nav_row: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav_row.append(
+            InlineKeyboardButton(
+                text="⬅️ Prev",
+                callback_data=AdmCB(sec="usr", act="deposits", id=user_id, page=page - 1).pack(),
+            )
+        )
+    if has_next:
+        nav_row.append(
+            InlineKeyboardButton(
+                text="Next ➡️",
+                callback_data=AdmCB(sec="usr", act="deposits", id=user_id, page=page + 1).pack(),
+            )
+        )
+    if nav_row:
+        rows.append(nav_row)
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=back_label or "🔙 Back to Customer",
+                callback_data=back_cb or AdmCB(sec="usr", act="view", id=user_id).pack(),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_user_tickets_kb(
+    user_id: int,
+    tickets: Sequence[SupportTicketDTO],
+    *,
+    page: int = 0,
+    has_next: bool = False,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Build clickable per-ticket inline keyboard for an inspected customer."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for t in tickets:
+        icon = (
+            "🟢"
+            if t.status == TicketStatus.OPEN
+            else ("💬" if t.status == TicketStatus.ANSWERED else "🔒")
+        )
+        label = f"{icon} {t.ticket_number} | {t.category.value} ({t.status.value})"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label[:60],
+                    callback_data=AdmCB(sec="sup", act="view", id=t.id).pack(),
+                )
+            ]
+        )
+
+    nav_row: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav_row.append(
+            InlineKeyboardButton(
+                text="⬅️ Prev",
+                callback_data=AdmCB(sec="usr", act="tickets", id=user_id, page=page - 1).pack(),
+            )
+        )
+    if has_next:
+        nav_row.append(
+            InlineKeyboardButton(
+                text="Next ➡️",
+                callback_data=AdmCB(sec="usr", act="tickets", id=user_id, page=page + 1).pack(),
+            )
+        )
+    if nav_row:
+        rows.append(nav_row)
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=back_label or "🔙 Back to Customer",
+                callback_data=back_cb or AdmCB(sec="usr", act="view", id=user_id).pack(),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def build_catalog_menu_kb() -> InlineKeyboardMarkup:
@@ -554,7 +745,13 @@ def build_dual_color_picker_kb(sec: str, target_id: int) -> InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def build_orders_list_kb(orders: Sequence[OrderDTO], *, filter_act: str = "list") -> InlineKeyboardMarkup:
+def build_orders_list_kb(
+    orders: Sequence[OrderDTO],
+    *,
+    filter_act: str = "list",
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
     """Build inline list of orders with status filter tabs."""
     rows: list[list[InlineKeyboardButton]] = [
         [
@@ -586,15 +783,20 @@ def build_orders_list_kb(orders: Sequence[OrderDTO], *, filter_act: str = "list"
     rows.append(
         [
             InlineKeyboardButton(
-                text="🔙 Back to Catalog Menu",
-                callback_data=AdmCB(sec="cat", act="menu").pack(),
+                text=back_label or "🔙 Back to Catalog Menu",
+                callback_data=back_cb or AdmCB(sec="cat", act="menu").pack(),
             )
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def build_order_detail_kb(order: OrderDTO) -> InlineKeyboardMarkup:
+def build_order_detail_kb(
+    order: OrderDTO,
+    *,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
     """Build fulfillment and refund action buttons for an Order."""
     rows: list[list[InlineKeyboardButton]] = []
     if order.status in {OrderStatus.PENDING_FULFILLMENT, OrderStatus.PENDING_INPUT}:
@@ -630,8 +832,8 @@ def build_order_detail_kb(order: OrderDTO) -> InlineKeyboardMarkup:
     rows.append(
         [
             InlineKeyboardButton(
-                text="🔙 Back to Orders",
-                callback_data=AdmCB(sec="ord", act="list").pack(),
+                text=back_label or "🔙 Back to Orders",
+                callback_data=back_cb or AdmCB(sec="ord", act="list").pack(),
             )
         ]
     )
@@ -692,7 +894,12 @@ def build_payments_menu_kb() -> InlineKeyboardMarkup:
     )
 
 
-def build_payments_queue_kb(payments: Sequence[PaymentDTO]) -> InlineKeyboardMarkup:
+def build_payments_queue_kb(
+    payments: Sequence[PaymentDTO],
+    *,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
     """Build filterable Payments Queue keyboard."""
     rows: list[list[InlineKeyboardButton]] = [
         [
@@ -729,15 +936,20 @@ def build_payments_queue_kb(payments: Sequence[PaymentDTO]) -> InlineKeyboardMar
     rows.append(
         [
             InlineKeyboardButton(
-                text="🔙 Back to Payments Menu",
-                callback_data=AdmCB(sec="pay", act="menu").pack(),
+                text=back_label or "🔙 Back to Payments Menu",
+                callback_data=back_cb or AdmCB(sec="pay", act="menu").pack(),
             )
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def build_payment_detail_kb(payment: PaymentDTO) -> InlineKeyboardMarkup:
+def build_payment_detail_kb(
+    payment: PaymentDTO,
+    *,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
     """Build 1-click Approve & Credit / Reject buttons for a Payment."""
     rows: list[list[InlineKeyboardButton]] = []
     if payment.status == PaymentStatus.PENDING:
@@ -753,7 +965,7 @@ def build_payment_detail_kb(payment: PaymentDTO) -> InlineKeyboardMarkup:
                 ),
             ]
         )
-    if payment.receipt_file_id:
+    if payment.receipt_file_id or payment.receipt_local_path:
         rows.append(
             [
                 InlineKeyboardButton(
@@ -773,8 +985,8 @@ def build_payment_detail_kb(payment: PaymentDTO) -> InlineKeyboardMarkup:
     rows.append(
         [
             InlineKeyboardButton(
-                text="🔙 Back to Queue",
-                callback_data=AdmCB(sec="pay", act="q_pending", page=0).pack(),
+                text=back_label or "🔙 Back to Queue",
+                callback_data=back_cb or AdmCB(sec="pay", act="q_pending", page=0).pack(),
             )
         ]
     )
@@ -965,7 +1177,12 @@ def build_support_menu_kb() -> InlineKeyboardMarkup:
     )
 
 
-def build_tickets_list_kb(tickets: Sequence[SupportTicketDTO]) -> InlineKeyboardMarkup:
+def build_tickets_list_kb(
+    tickets: Sequence[SupportTicketDTO],
+    *,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
     """Build inline list of support tickets."""
     rows: list[list[InlineKeyboardButton]] = []
     for t in tickets:
@@ -986,15 +1203,20 @@ def build_tickets_list_kb(tickets: Sequence[SupportTicketDTO]) -> InlineKeyboard
     rows.append(
         [
             InlineKeyboardButton(
-                text="🔙 Back to Support Menu",
-                callback_data=AdmCB(sec="sup", act="menu").pack(),
+                text=back_label or "🔙 Back to Support Menu",
+                callback_data=back_cb or AdmCB(sec="sup", act="menu").pack(),
             )
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def build_ticket_detail_kb(ticket: SupportTicketDTO) -> InlineKeyboardMarkup:
+def build_ticket_detail_kb(
+    ticket: SupportTicketDTO,
+    *,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
     """Build reply, close, and user inspection actions for a SupportTicket."""
     rows: list[list[InlineKeyboardButton]] = [
         [
@@ -1024,8 +1246,8 @@ def build_ticket_detail_kb(ticket: SupportTicketDTO) -> InlineKeyboardMarkup:
     rows.append(
         [
             InlineKeyboardButton(
-                text="🔙 Back to Tickets",
-                callback_data=AdmCB(sec="sup", act="menu").pack(),
+                text=back_label or "🔙 Back to Tickets",
+                callback_data=back_cb or AdmCB(sec="sup", act="menu").pack(),
             )
         ]
     )

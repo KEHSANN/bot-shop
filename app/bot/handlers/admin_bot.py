@@ -14,6 +14,7 @@ from app.bot.handlers.admin import (
     broadcast_router,
     catalog_router,
     cms_router,
+    nav_router,
     payments_router,
     support_router,
     users_router,
@@ -82,6 +83,7 @@ _admin_mw = _build_admin_auth_middleware()
 admin_router.message.middleware(_admin_mw)
 admin_router.callback_query.middleware(_admin_mw)
 
+admin_router.include_router(nav_router)
 admin_router.include_router(analytics_router)
 admin_router.include_router(users_router)
 admin_router.include_router(catalog_router)

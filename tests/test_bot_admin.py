@@ -556,6 +556,9 @@ class FakeSupportService:
     async def list_tickets(self, *, status: TicketStatus | None = None, limit: int = 50, offset: int = 0) -> list[SupportTicketDTO]:
         return [t for t in self.tickets.values() if status is None or t.status == status]
 
+    async def list_user_tickets(self, user_id: int, *, limit: int = 50, offset: int = 0) -> list[SupportTicketDTO]:
+        return [t for t in self.tickets.values() if t.user_id == user_id][offset : offset + limit]
+
     async def get_ticket_detail(self, ticket_id: int) -> SupportTicketDetailDTO:
         return self.tickets[ticket_id]
 
@@ -1212,5 +1215,117 @@ async def test_admin_broadcast_wizard_fiat_crud_and_stock_file_upload(
         await dp.feed_update(bot, Update(update_id=99, message=doc_msg))
         assert services["shop_service"].stock_batches[-1] == (1, ["ACC-1", "ACC-2"])
         assert isinstance(real_bs, BroadcastServiceProtocol)
+    finally:
+        clear_settings_cache()
+
+
+async def test_admin_inspect_customer_actionable_lists_and_contextual_back_nav(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Inspect Customer shows clickable Orders/Deposits/Tickets and exact Back navigation."""
+    monkeypatch.setenv("ADMIN_TELEGRAM_IDS", "[900001]")
+    clear_settings_cache()
+
+    def _last_edit_or_send(recorded: list[Any]) -> Any:
+        return next(m for m in reversed(recorded) if isinstance(m, (EditMessageText, SendMessage)))
+
+    def _callbacks_from(msg: Any) -> list[str]:
+        kb = msg.reply_markup
+        if kb is None:
+            return []
+        return [btn.callback_data for row in kb.inline_keyboard for btn in row if btn.callback_data]
+
+    try:
+        dp, services = _build_test_dispatcher()
+        bot, recorded = _make_bot_recorder()
+
+        # Flow A: Order #10 -> Inspect Customer #2 -> Back -> Order #10
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="ord", act="view", id=10).pack()))
+        assert "Order ORD-10" in _last_edit_or_send(recorded).text
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="view", id=2).pack()))
+        usr_msg = _last_edit_or_send(recorded)
+        assert "User Inspection Card" in usr_msg.text
+        assert "Tickets: <b>1</b>" in usr_msg.text
+        usr_cbs = _callbacks_from(usr_msg)
+        assert AdmCB(sec="usr", act="tickets", id=2, page=0).pack() in usr_cbs
+        assert AdmCB(sec="usr", act="orders", id=2, page=0).pack() in usr_cbs
+        assert AdmCB(sec="usr", act="deposits", id=2, page=0).pack() in usr_cbs
+        assert AdmCB(sec="nav", act="back").pack() in usr_cbs
+
+        # Back from Customer #2 returns directly to Order #10
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "Order ORD-10" in _last_edit_or_send(recorded).text
+
+        # Flow B: Payment #5 -> Inspect Customer #2 -> Back -> Payment #5
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="pay", act="view", id=5).pack()))
+        assert "Deposit Payment #5" in _last_edit_or_send(recorded).text
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="view", id=2).pack()))
+        assert AdmCB(sec="nav", act="back").pack() in _callbacks_from(_last_edit_or_send(recorded))
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "Deposit Payment #5" in _last_edit_or_send(recorded).text
+
+        # Flow C: Customer #2 -> Orders (clickable) -> Order #10 -> Refund -> Back -> Customer Orders -> Back -> Customer #2
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="menu").pack()))
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="view", id=2).pack()))
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="orders", id=2, page=0).pack()))
+        u_ords = _last_edit_or_send(recorded)
+        assert "Customer #2 Orders" in u_ords.text
+        assert AdmCB(sec="ord", act="view", id=10).pack() in _callbacks_from(u_ords)
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="ord", act="view", id=10).pack()))
+        ord_detail = _last_edit_or_send(recorded)
+        assert "Order ORD-10" in ord_detail.text
+        assert AdmCB(sec="ord", act="fulfill", id=10).pack() in _callbacks_from(ord_detail)
+        assert AdmCB(sec="ord", act="refund", id=10).pack() in _callbacks_from(ord_detail)
+        assert AdmCB(sec="nav", act="back").pack() in _callbacks_from(ord_detail)
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="ord", act="refund", id=10).pack()))
+        assert services["shop_service"].orders[10].status == OrderStatus.REFUNDED
+        assert AdmCB(sec="nav", act="back").pack() in _callbacks_from(_last_edit_or_send(recorded))
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "Customer #2 Orders" in _last_edit_or_send(recorded).text
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "User Inspection Card" in _last_edit_or_send(recorded).text
+
+        # Flow D: Customer #2 -> Deposits (clickable) -> Payment #5 -> Approve -> Back -> Customer Deposits -> Back -> Customer #2
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="deposits", id=2, page=0).pack()))
+        u_deps = _last_edit_or_send(recorded)
+        assert "Customer #2 Deposits" in u_deps.text
+        assert AdmCB(sec="pay", act="view", id=5).pack() in _callbacks_from(u_deps)
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="pay", act="view", id=5).pack()))
+        pay_detail = _last_edit_or_send(recorded)
+        assert PayCB(id=5, action="approve").pack() in _callbacks_from(pay_detail)
+        assert PayCB(id=5, action="reject").pack() in _callbacks_from(pay_detail)
+        await dp.feed_update(bot, _make_callback_update(900001, PayCB(id=5, action="approve").pack()))
+        assert services["payment_service"].payments[5].status == PaymentStatus.APPROVED
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "Customer #2 Deposits" in _last_edit_or_send(recorded).text
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "User Inspection Card" in _last_edit_or_send(recorded).text
+
+        # Flow E: Customer #2 -> Tickets (clickable) -> Ticket #3 -> Reply -> Back -> Customer Tickets -> Back -> Customer #2
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="tickets", id=2, page=0).pack()))
+        u_tkts = _last_edit_or_send(recorded)
+        assert "Customer #2 Support Tickets" in u_tkts.text
+        assert AdmCB(sec="sup", act="view", id=3).pack() in _callbacks_from(u_tkts)
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="sup", act="view", id=3).pack()))
+        tkt_detail = _last_edit_or_send(recorded)
+        assert "Ticket TCK-3" in tkt_detail.text
+        assert AdmCB(sec="sup", act="reply", id=3).pack() in _callbacks_from(tkt_detail)
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="sup", act="reply", id=3).pack()))
+        await dp.feed_update(bot, _make_message_update(900001, "Replied from inspect customer"))
+        assert services["support_service"].tickets[3].status == TicketStatus.ANSWERED
+        assert AdmCB(sec="nav", act="back").pack() in _callbacks_from(_last_edit_or_send(recorded))
+
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "Customer #2 Support Tickets" in _last_edit_or_send(recorded).text
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "User Inspection Card" in _last_edit_or_send(recorded).text
     finally:
         clear_settings_cache()

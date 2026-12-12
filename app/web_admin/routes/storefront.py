@@ -40,6 +40,7 @@ from app.core.security import (
     escape_html,
     generate_csrf_token,
     sanitize_username,
+    validate_manual_fulfillment_input,
     validate_receipt_image,
 )
 from app.locales.i18n import TranslationService
@@ -857,8 +858,16 @@ async def storefront_purchase_api(
         (detail.manual_prompt_key and detail.manual_prompt_key.strip())
         or (detail.manual_prompts_json and any(str(v).strip() for v in detail.manual_prompts_json.values()))
     )
-    if has_manual_prompt and not fulfillment_input:
-        raise ValidationError("لطفاً اطلاعات مورد نیاز برای فعال‌سازی محصول را وارد کنید.")
+    if has_manual_prompt:
+        is_valid, _err_html, err_plain = validate_manual_fulfillment_input(
+            fulfillment_input or "",
+            manual_prompts_json=detail.manual_prompts_json,
+            manual_prompt_key=detail.manual_prompt_key,
+            rules_json=detail.rules_json,
+            lang=STOREFRONT_LANG,
+        )
+        if not is_valid:
+            raise ValidationError(err_plain or "لطفاً اطلاعات مورد نیاز برای فعال‌سازی محصول را به فرمت صحیح وارد کنید.")
 
     result = await shop_service.purchase_product(
         PurchaseRequestDTO(
@@ -897,7 +906,19 @@ async def storefront_order_input_api(
     """Submit missing manual fulfillment input for a pending_input order."""
     payload = await request.json()
     fulfillment_input = str(payload.get("fulfillment_input") or "").strip()
-    if not fulfillment_input:
+    existing_order = await shop_service.get_order_detail(order_id, decrypt_items=False)
+    if existing_order.user_id == customer.user_id:
+        existing_product = await shop_service.get_product_detail(existing_order.product_id)
+        is_valid, _err_html, err_plain = validate_manual_fulfillment_input(
+            fulfillment_input,
+            manual_prompts_json=existing_product.manual_prompts_json,
+            manual_prompt_key=existing_product.manual_prompt_key,
+            rules_json=existing_product.rules_json,
+            lang=STOREFRONT_LANG,
+        )
+        if not is_valid:
+            raise ValidationError(err_plain or "لطفاً اطلاعات فعال‌سازی را به فرمت صحیح وارد کنید")
+    elif not fulfillment_input:
         raise ValidationError("لطفاً اطلاعات فعال‌سازی را وارد کنید")
 
     order = await shop_service.submit_manual_fulfillment_input(

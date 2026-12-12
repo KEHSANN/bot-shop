@@ -14,9 +14,13 @@ from aiogram.types import CallbackQuery, FSInputFile, Message
 from app.config import get_settings
 
 from app.bot.handlers.admin.common import (
+    clear_admin_fsm_preserving_nav,
     fmt_dt,
     get_optional_service,
     get_service,
+    nav_back_button_args,
+    nav_enter,
+    nav_reset_to,
     notify_user_dm,
     parse_positive_decimal,
     render_i18n_template,
@@ -99,7 +103,13 @@ async def _notify_payment_reviewed(
         logger.warning("Failed to notify user on payment review #%s: %s", payment.id, exc)
 
 
-async def _render_payment_card(target: CallbackQuery | Message, payment_id: int, data: dict[str, Any]) -> None:
+async def _render_payment_card(
+    target: CallbackQuery | Message,
+    payment_id: int,
+    data: dict[str, Any],
+    *,
+    state: FSMContext | None = None,
+) -> None:
     try:
         payment_service = get_service(data, "payment_service")
         p = await payment_service.get_payment(payment_id)
@@ -121,7 +131,18 @@ async def _render_payment_card(target: CallbackQuery | Message, payment_id: int,
         f"🛡 Admin Note: {escape_html(p.admin_note or '-')}\n"
         f"🕒 Created: <code>{fmt_dt(p.created_at)}</code>"
     )
-    await safe_edit_or_send(target, text, reply_markup=build_payment_detail_kb(p))
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="pay",
+        default_act="q_pending",
+        default_page=0,
+        default_label="🔙 Back to Queue",
+    )
+    await safe_edit_or_send(
+        target,
+        text,
+        reply_markup=build_payment_detail_kb(p, back_cb=back_cb, back_label=back_label),
+    )
 
 
 async def _render_wallet_card(target: CallbackQuery | Message, wallet_id: int, data: dict[str, Any]) -> None:
@@ -175,9 +196,52 @@ async def _render_fiat_card(target: CallbackQuery | Message, method_id: int, dat
     await safe_edit_or_send(target, text, reply_markup=build_fiat_method_detail_kb(m))
 
 
+async def _render_payments_queue(
+    target: CallbackQuery | Message,
+    act: str,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
+) -> None:
+    await clear_admin_fsm_preserving_nav(state)
+    await nav_enter(
+        state,
+        sec="pay",
+        act=act,
+        target_id=0,
+        page=0,
+        is_back=is_back,
+        replace_sibling_acts={"q_pending", "q_approved", "q_rejected"},
+    )
+    status_map = {
+        "q_pending": PaymentStatus.PENDING,
+        "q_approved": PaymentStatus.APPROVED,
+        "q_rejected": PaymentStatus.REJECTED,
+    }
+    status = status_map.get(act, PaymentStatus.PENDING)
+    try:
+        payment_service = get_service(data, "payment_service")
+        payments = await payment_service.list_payments(status=status, limit=25)
+    except ShopBotError as exc:
+        await safe_edit_or_send(target, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="pay", act="menu"))
+        return
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="pay",
+        default_act="menu",
+        default_label="🔙 Back to Payments Menu",
+    )
+    await safe_edit_or_send(
+        target,
+        f"💳 <b>Payments Queue — {status.value.title()}</b> ({len(payments)}):",
+        reply_markup=build_payments_queue_kb(payments, back_cb=back_cb, back_label=back_label),
+    )
+
+
 @router.callback_query(AdmCB.filter((F.sec == "pay") & (F.act == "menu")))
 async def cb_payments_menu(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.clear()
+    await nav_reset_to(state, sec="pay", act="menu")
     await safe_edit_or_send(
         callback,
         "💳 <b>Payments, Crypto Wallets &amp; Fiat Methods (قسمت پرداخت‌ها)</b>\n\nSelect an option:",
@@ -187,30 +251,14 @@ async def cb_payments_menu(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(AdmCB.filter((F.sec == "pay") & (F.act.in_({"q_pending", "q_approved", "q_rejected"}))))
 async def cb_payments_queue(callback: CallbackQuery, callback_data: AdmCB, state: FSMContext, **data: Any) -> None:
-    await state.clear()
-    status_map = {
-        "q_pending": PaymentStatus.PENDING,
-        "q_approved": PaymentStatus.APPROVED,
-        "q_rejected": PaymentStatus.REJECTED,
-    }
-    status = status_map[callback_data.act]
-    try:
-        payment_service = get_service(data, "payment_service")
-        payments = await payment_service.list_payments(status=status, limit=25)
-    except ShopBotError as exc:
-        await safe_edit_or_send(callback, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="pay", act="menu"))
-        return
-    await safe_edit_or_send(
-        callback,
-        f"💳 <b>Payments Queue — {status.value.title()}</b> ({len(payments)}):",
-        reply_markup=build_payments_queue_kb(payments),
-    )
+    await _render_payments_queue(callback, callback_data.act, state, data)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "pay") & (F.act == "view")))
 async def cb_payment_view_adm(callback: CallbackQuery, callback_data: AdmCB, state: FSMContext, **data: Any) -> None:
-    await state.clear()
-    await _render_payment_card(callback, callback_data.id, data)
+    await clear_admin_fsm_preserving_nav(state)
+    await nav_enter(state, sec="pay", act="view", target_id=callback_data.id)
+    await _render_payment_card(callback, callback_data.id, data, state=state)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "pay") & (F.act == "receipt")))
@@ -248,14 +296,16 @@ async def cb_payment_receipt(callback: CallbackQuery, callback_data: AdmCB, **da
 
 @router.callback_query(PayCB.filter(F.action == "view"))
 async def cb_paycb_view(callback: CallbackQuery, callback_data: PayCB, state: FSMContext, **data: Any) -> None:
-    await state.clear()
-    await _render_payment_card(callback, callback_data.id, data)
+    await clear_admin_fsm_preserving_nav(state)
+    await nav_enter(state, sec="pay", act="view", target_id=callback_data.id)
+    await _render_payment_card(callback, callback_data.id, data, state=state)
 
 
 @router.callback_query(PayCB.filter(F.action == "approve"))
 async def cb_paycb_approve(
     callback: CallbackQuery,
     callback_data: PayCB,
+    state: FSMContext,
     bot: Bot | None = None,
     **data: Any,
 ) -> None:
@@ -275,7 +325,7 @@ async def cb_paycb_approve(
 
     await _notify_payment_reviewed(reviewed, True, None, bot or callback.bot, data)
     await safe_answer_callback(callback, f"Deposit #{reviewed.id} approved and credited!")
-    await _render_payment_card(callback, reviewed.id, data)
+    await _render_payment_card(callback, reviewed.id, data, state=state)
 
 
 @router.callback_query(PayCB.filter(F.action == "reject"))
@@ -314,7 +364,7 @@ async def msg_paycb_reject_commit(
             )
         )
     except ShopBotError as exc:
-        await state.clear()
+        await clear_admin_fsm_preserving_nav(state)
         await safe_edit_or_send(
             message,
             f"⚠️ {escape_html(exc.message)}",
@@ -322,9 +372,9 @@ async def msg_paycb_reject_commit(
         )
         return
 
-    await state.clear()
+    await clear_admin_fsm_preserving_nav(state)
     await _notify_payment_reviewed(reviewed, False, reason, bot or message.bot, data)
-    await _render_payment_card(message, reviewed.id, data)
+    await _render_payment_card(message, reviewed.id, data, state=state)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "wal") & (F.act == "list")))
