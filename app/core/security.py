@@ -442,7 +442,7 @@ def validate_manual_fulfillment_input(
         or ("email" in combined_lower)
         or ("e-mail" in combined_lower)
         or ("ایمیل" in combined_lower)
-        or key_str == "shop.manual_input_prompt"
+        or (not prompt_corpus.strip() and key_str == "shop.manual_input_prompt")
     )
 
     if not cleaned:

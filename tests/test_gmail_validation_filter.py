@@ -88,6 +88,16 @@ def test_validate_manual_fulfillment_input_gmail_pipe_and_plain() -> None:
     ok10, _, _ = validate_manual_fulfillment_input("buyer@example.com", manual_prompts_json=generic_email, lang="en")
     assert ok10 is True
 
+    # Non-email custom prompt (e.g. SheerID URL) even when manual_prompt_key is default
+    url_prompt = {"fa": "لطفاً لینک SheerID ارسال کنید:\nhttps://services.sheerid.com/verify/..."}
+    ok11, _, _ = validate_manual_fulfillment_input(
+        "https://services.sheerid.com/verify/abc123",
+        manual_prompts_json=url_prompt,
+        manual_prompt_key="shop.manual_input_prompt",
+        lang="fa",
+    )
+    assert ok11 is True
+
 
 async def test_bot_manual_order_blocks_purchase_until_valid_gmail_submitted() -> None:
     """Invalid input must NOT call purchase_product or deduct wallet; valid input creates order once."""
