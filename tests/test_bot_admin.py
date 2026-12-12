@@ -345,8 +345,25 @@ class FakeShopService:
     async def list_user_orders(self, user_id: int, *, limit: int = 20, offset: int = 0) -> list[OrderDTO]:
         return [o for o in self.orders.values() if o.user_id == user_id]
 
-    async def list_orders(self, *, status: OrderStatus | None = None, limit: int = 50, offset: int = 0) -> list[OrderDTO]:
-        return [o for o in self.orders.values() if status is None or o.status == status]
+    async def list_orders(
+        self,
+        *,
+        status: OrderStatus | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        search: str | None = None,
+    ) -> list[OrderDTO]:
+        items = [o for o in self.orders.values() if status is None or o.status == status]
+        if search:
+            q = search.strip().lower()
+            items = [
+                o
+                for o in items
+                if q in (o.fulfillment_input or "").lower()
+                or q in (o.fulfillment_note or "").lower()
+                or q in (o.order_number or "").lower()
+            ]
+        return items[offset : offset + limit]
 
     async def get_order_detail(self, order_id: int, *, decrypt_items: bool = False) -> OrderDTO:
         return self.orders[order_id]
@@ -1327,5 +1344,35 @@ async def test_admin_inspect_customer_actionable_lists_and_contextual_back_nav(
         assert "Customer #2 Support Tickets" in _last_edit_or_send(recorded).text
         await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
         assert "User Inspection Card" in _last_edit_or_send(recorded).text
+
+        # Flow F: Search by Email via ord:search -> shows BOTH User #2 and Order #10 + Back from both!
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="ord", act="search").pack()))
+        await dp.feed_update(bot, _make_message_update(900001, "user@example.com"))
+        sr = _last_edit_or_send(recorded)
+        assert "Email / Order Search" in sr.text
+        assert "ORD-10" in sr.text
+        sr_cbs = _callbacks_from(sr)
+        assert AdmCB(sec="usr", act="view", id=2).pack() in sr_cbs
+        assert AdmCB(sec="ord", act="view", id=10).pack() in sr_cbs
+
+        # Click Order #10 from email search results -> Back returns to Search Results
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="ord", act="view", id=10).pack()))
+        assert "Order ORD-10" in _last_edit_or_send(recorded).text
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "Email / Order Search" in _last_edit_or_send(recorded).text
+
+        # Click Customer #2 from email search results -> Back returns to Search Results
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="view", id=2).pack()))
+        assert "User Inspection Card" in _last_edit_or_send(recorded).text
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="nav", act="back").pack()))
+        assert "Email / Order Search" in _last_edit_or_send(recorded).text
+
+        # Flow G: Searching an email inside usr:search also brings up BOTH Customer & Orders
+        await dp.feed_update(bot, _make_callback_update(900001, AdmCB(sec="usr", act="search").pack()))
+        await dp.feed_update(bot, _make_message_update(900001, "user@example.com"))
+        sr2 = _last_edit_or_send(recorded)
+        assert "Email / Order Search" in sr2.text
+        assert AdmCB(sec="usr", act="view", id=2).pack() in _callbacks_from(sr2)
+        assert AdmCB(sec="ord", act="view", id=10).pack() in _callbacks_from(sr2)
     finally:
         clear_settings_cache()

@@ -35,29 +35,57 @@ router = APIRouter(tags=["admin-orders"])
 async def orders_list_view(
     request: Request,
     status: str = "all",
+    q: str = "",
     limit: int = 50,
     offset: int = 0,
     admin: AdminPrincipal = Depends(require_admin_csrf),
     shop_service: ShopServiceProtocol = Depends(get_shop_service),
 ) -> Response:
-    """List customer orders with filtering for pending manual fulfillment."""
+    """List or search customer orders by status, email/Gmail, order number, or user."""
     status_clean = status.strip().lower()
+    query_str = q.strip()
     parsed_status: OrderStatus | None = None
     if status_clean and status_clean != "all":
         if status_clean not in {s.value for s in OrderStatus}:
             raise ValidationError(f"Invalid order status filter '{status}'")
         parsed_status = OrderStatus(status_clean)
 
-    orders = await shop_service.list_orders(
-        status=parsed_status,
-        limit=max(1, min(limit, 200)),
-        offset=max(0, offset),
-    )
+    safe_limit = max(1, min(limit, 200))
+    safe_offset = max(0, offset)
+    if query_str:
+        try:
+            orders = await shop_service.list_orders(
+                status=parsed_status,
+                limit=safe_limit,
+                offset=safe_offset,
+                search=query_str,
+            )
+        except TypeError:
+            all_orders = await shop_service.list_orders(
+                status=parsed_status,
+                limit=200,
+                offset=0,
+            )
+            q_low = query_str.lower()
+            orders = [
+                o
+                for o in all_orders
+                if q_low in (o.fulfillment_input or "").lower()
+                or q_low in (o.fulfillment_note or "").lower()
+                or q_low in (o.order_number or "").lower()
+            ][safe_offset : safe_offset + safe_limit]
+    else:
+        orders = await shop_service.list_orders(
+            status=parsed_status,
+            limit=safe_limit,
+            offset=safe_offset,
+        )
 
     if prefers_json(request):
         return JSONResponse(
             {
                 "status_filter": status_clean,
+                "query": query_str,
                 "orders": [o.model_dump(mode="json") for o in orders],
             }
         )
@@ -68,6 +96,7 @@ async def orders_list_view(
         {
             "active_nav": "orders",
             "status_filter": status_clean,
+            "search_query": query_str,
             "orders": orders,
             "order_statuses": [s.value for s in OrderStatus],
         },

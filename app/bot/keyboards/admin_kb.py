@@ -62,6 +62,12 @@ def build_admin_home_kb() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
+                    text="🔍 Search by Email (جستجوی ایمیل)",
+                    callback_data=AdmCB(sec="ord", act="search").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="💳 Payments & Wallets (پرداخت‌ها)",
                     callback_data=AdmCB(sec="pay", act="menu").pack(),
                 )
@@ -183,7 +189,7 @@ def build_users_menu_kb() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🔍 Search User (ID / @username / Name)",
+                    text="🔍 Search User (ID / @user / Email / Name)",
                     callback_data=AdmCB(sec="usr", act="search").pack(),
                 )
             ],
@@ -546,6 +552,12 @@ def build_catalog_menu_kb() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
+                    text="🔍 Search Orders by Email",
+                    callback_data=AdmCB(sec="ord", act="search").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="🔙 Back to Admin",
                     callback_data=AdmCB(sec="home", act="view").pack(),
                 )
@@ -752,7 +764,7 @@ def build_orders_list_kb(
     back_cb: str | None = None,
     back_label: str | None = None,
 ) -> InlineKeyboardMarkup:
-    """Build inline list of orders with status filter tabs."""
+    """Build inline list of orders with status filter tabs and email search shortcut."""
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
@@ -763,7 +775,13 @@ def build_orders_list_kb(
                 text="📋 All Orders",
                 callback_data=AdmCB(sec="ord", act="list", page=0).pack(),
             ),
-        ]
+        ],
+        [
+            InlineKeyboardButton(
+                text="🔍 Search by Email / Order",
+                callback_data=AdmCB(sec="ord", act="search").pack(),
+            )
+        ],
     ]
     for o in orders:
         icon = (
@@ -826,6 +844,67 @@ def build_order_detail_kb(
             InlineKeyboardButton(
                 text="👤 Inspect Customer",
                 callback_data=AdmCB(sec="usr", act="view", id=order.user_id).pack(),
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=back_label or "🔙 Back to Orders",
+                callback_data=back_cb or AdmCB(sec="ord", act="list").pack(),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_email_search_results_kb(
+    users: Sequence[UserDTO],
+    orders: Sequence[OrderDTO],
+    *,
+    back_cb: str | None = None,
+    back_label: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Build combined clickable keyboard of matching Customers and Orders for an email search."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for u in users[:10]:
+        status_icon = "🚫" if u.is_blocked else "👤"
+        uname = f"@{u.username}" if u.username else (u.first_name or u.email or str(u.telegram_id or u.id))
+        id_str = str(u.telegram_id or f"#{u.id}")
+        label = f"{status_icon} {uname} ({id_str}) | ${u.balance_usd:.2f}"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label[:60],
+                    callback_data=AdmCB(sec="usr", act="view", id=u.id).pack(),
+                )
+            ]
+        )
+    for o in orders[:15]:
+        icon = (
+            "⏳"
+            if o.status in {OrderStatus.PENDING_FULFILLMENT, OrderStatus.PENDING_INPUT}
+            else ("✅" if o.status == OrderStatus.COMPLETED else "💸")
+        )
+        amt = (
+            f"{o.total_amount:,.0f} IRT"
+            if o.currency.value == "IRT"
+            else f"${o.total_amount:,.2f}"
+        )
+        label = f"{icon} {o.order_number} | U#{o.user_id} | x{o.quantity} | {amt}"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label[:60],
+                    callback_data=AdmCB(sec="ord", act="view", id=o.id).pack(),
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="🔍 Search Another Email",
+                callback_data=AdmCB(sec="ord", act="search").pack(),
             )
         ]
     )

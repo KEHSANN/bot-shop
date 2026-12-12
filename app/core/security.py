@@ -466,44 +466,48 @@ def validate_manual_fulfillment_input(
         return False, html_msg, plain_msg
 
     if pipe_template:
-        expected_parts = len(pipe_template.split("|"))
         lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
-        valid = bool(lines)
-        for line in lines:
-            parts = [p.strip() for p in line.split("|")]
-            if len(parts) < expected_parts:
-                valid = False
-                break
-            if any(not p for p in parts[:expected_parts]):
-                valid = False
-                break
-            if not _GMAIL_ADDR_RE.fullmatch(parts[0]):
-                valid = False
-                break
+        valid = False
+        found_account_line = False
+        for idx, line in enumerate(lines):
+            # Line 1 and any line containing '|' or '@' must be a valid Gmail|password[|code] entry.
+            # Extra trailing lines without '|' or '@' (e.g. 8-digit backup codes on separate lines) are allowed.
+            if idx == 0 or "|" in line or "@" in line:
+                parts = [p.strip() for p in line.split("|")]
+                if len(parts) < 2 or not parts[0] or not parts[1]:
+                    valid = False
+                    break
+                if not _GMAIL_ADDR_RE.fullmatch(parts[0]):
+                    valid = False
+                    break
+                found_account_line = True
+                valid = True
+        valid = valid and found_account_line
         if not valid:
             if lang == "fa":
                 html_msg = (
                     "❌ <b>سفارش شما ثبت نشد!</b>\n\n"
                     "جیمیل یا فرمت اطلاعات ارسالی معتبر نیست. لطفاً <b>جیمیل معتبر (@gmail.com)</b> "
-                    "و اطلاعات فعال‌سازی را دقیقاً مطابق فرمت زیر دوباره ارسال کنید:\n\n"
-                    f"<code>{escape_html(pipe_template)}</code>\n\n"
+                    "و رمز عبور و کد تأیید (کد 2FA یا بکاپ‌کد ۸ رقمی) را مطابق فرمت زیر دوباره ارسال کنید:\n\n"
+                    f"<code>{escape_html(pipe_template)}</code>\n"
+                    "<i>(در قسمت آخر می‌توانید کد 2FA یا بکاپ‌کد ۸ رقمی وارد کنید)</i>\n\n"
                     "<i>موجودی کیف پول شما کسر نشده است. پس از ارسال صحیح، سفارش ثبت می‌شود.</i>"
                 )
                 plain_msg = (
-                    "سفارش شما ثبت نشد! لطفاً جیمیل معتبر (@gmail.com) و اطلاعات فعال‌سازی را "
-                    f"دقیقاً مطابق فرمت زیر وارد کنید:\n{pipe_template}"
+                    "سفارش شما ثبت نشد! لطفاً جیمیل معتبر (@gmail.com)، رمز عبور و کد 2FA یا بکاپ‌کد ۸ رقمی را "
+                    f"مطابق فرمت زیر وارد کنید:\n{pipe_template}"
                 )
             else:
                 html_msg = (
                     "❌ <b>Order was NOT placed!</b>\n\n"
-                    "A valid <b>@gmail.com</b> address and the exact required format are mandatory. "
-                    "Please submit again using this format:\n\n"
+                    "A valid <b>@gmail.com</b> address and password are required. "
+                    "Please submit again using this format (2FA or 8-digit backup code accepted in the last part):\n\n"
                     f"<code>{escape_html(pipe_template)}</code>\n\n"
                     "<i>Your wallet was not charged. Your order will be registered once valid details are submitted.</i>"
                 )
                 plain_msg = (
-                    "Order was not placed! Please enter a valid @gmail.com address using this format: "
-                    f"{pipe_template}"
+                    "Order was not placed! Please enter a valid @gmail.com address and password using this format "
+                    f"(2FA or 8-digit backup code accepted): {pipe_template}"
                 )
             return False, html_msg, plain_msg
         return True, None, None

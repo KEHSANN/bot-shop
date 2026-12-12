@@ -241,6 +241,7 @@ def safe_str(val: Any, default: str = "-") -> str:
 # ---------------------------------------------------------------------------
 ADMIN_NAV_STACK_KEY = "_admin_nav_stack"
 ADMIN_NAV_CURRENT_KEY = "_admin_nav_current"
+ADMIN_LAST_SEARCH_KEY = "_admin_last_search_q"
 _MAX_NAV_STACK = 15
 
 
@@ -268,6 +269,8 @@ def format_nav_back_label(entry: dict[str, Any]) -> str:
     if sec == "ord":
         if act == "view" and tid > 0:
             return f"🔙 Back to Order #{tid}"
+        if act == "search_res":
+            return "🔙 Back to Search Results"
         if act == "pending":
             return "🔙 Back to Pending Orders"
         return "🔙 Back to Orders"
@@ -297,12 +300,15 @@ async def clear_admin_fsm_preserving_nav(state: FSMContext | None) -> None:
     fsm_data = await state.get_data()
     nav_stack = fsm_data.get(ADMIN_NAV_STACK_KEY)
     nav_current = fsm_data.get(ADMIN_NAV_CURRENT_KEY)
+    last_search = fsm_data.get(ADMIN_LAST_SEARCH_KEY)
     await state.clear()
     preserved: dict[str, Any] = {}
     if isinstance(nav_stack, list) and nav_stack:
         preserved[ADMIN_NAV_STACK_KEY] = nav_stack
     if isinstance(nav_current, dict):
         preserved[ADMIN_NAV_CURRENT_KEY] = nav_current
+    if isinstance(last_search, str) and last_search:
+        preserved[ADMIN_LAST_SEARCH_KEY] = last_search
     if preserved:
         await state.update_data(**preserved)
 

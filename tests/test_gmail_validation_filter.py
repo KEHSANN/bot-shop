@@ -51,7 +51,7 @@ def test_validate_manual_fulfillment_input_gmail_pipe_and_plain() -> None:
     assert ok2 is False
     assert html_err2 is not None and "email@gmail.com|password|2FA_32_character" in html_err2
 
-    # Missing password/2FA pipe segments -> rejected
+    # Missing password segment -> rejected
     ok3, _, _ = validate_manual_fulfillment_input(
         "ali@gmail.com", manual_prompts_json=pipe_prompts, lang="fa"
     )
@@ -64,6 +64,24 @@ def test_validate_manual_fulfillment_input_gmail_pipe_and_plain() -> None:
         lang="fa",
     )
     assert ok4 is True and html_err4 is None and plain_err4 is None
+
+    # 8-digit backup code (inline, spaced, multi-line, or 2-part without strict last segment) -> accepted
+    assert validate_manual_fulfillment_input(
+        "ali@gmail.com|MyPass123|12345678", manual_prompts_json=pipe_prompts, lang="fa"
+    )[0] is True
+    assert validate_manual_fulfillment_input(
+        "ali@gmail.com|MyPass123|1234 5678", manual_prompts_json=pipe_prompts, lang="fa"
+    )[0] is True
+    assert validate_manual_fulfillment_input(
+        "ali@gmail.com|MyPass123\n12345678\n87654321", manual_prompts_json=pipe_prompts, lang="fa"
+    )[0] is True
+    assert validate_manual_fulfillment_input(
+        "ali@gmail.com|MyPass123", manual_prompts_json=pipe_prompts, lang="fa"
+    )[0] is True
+    # Multi-line bulk with invalid second email -> rejected
+    assert validate_manual_fulfillment_input(
+        "a@gmail.com|p1|12345678\nb@yahoo.com|p2|87654321", manual_prompts_json=pipe_prompts, lang="fa"
+    )[0] is False
 
     ok5, _, _ = validate_manual_fulfillment_input(
         "a@gmail.com|p1|2fa1\nb@gmail.com|p2|2fa2",
@@ -235,3 +253,91 @@ async def test_bot_manual_order_blocks_purchase_until_valid_gmail_submitted() ->
         assert "ORD-GMAIL-99" in good_msg.answer.call_args.args[0]
     finally:
         await storage.close()
+
+
+async def test_db_email_search_finds_user_and_orders_from_fulfillment_input(
+    db_session_factory: Any,
+    app_settings: Any,
+) -> None:
+    """Searching a Gmail submitted on an order finds BOTH the Telegram user and the order in PostgreSQL."""
+    import secrets
+    from sqlalchemy import delete
+    from app.core.security import generate_fernet_key
+    from app.database.models import Category, Order, Product, User, WalletLedger
+    from app.services.dtos import (
+        BalanceAdjustmentDTO,
+        CategoryCreateDTO,
+        ProductCreateDTO,
+        UserCreateOrUpdateDTO,
+    )
+    from app.services.shop_service import ShopService
+    from app.services.user_service import UserService
+
+    user_svc = UserService(db_session_factory, settings=app_settings)
+    shop_svc = ShopService(db_session_factory, encryption_key=generate_fernet_key())
+
+    tg_id = 7_500_000_000 + secrets.randbelow(900_000)
+    unique_email = f"lookup.{secrets.token_hex(4)}@gmail.com"
+    cat_id: int | None = None
+    prod_id: int | None = None
+    user_id: int | None = None
+    try:
+        u = await user_svc.upsert_telegram_user(
+            UserCreateOrUpdateDTO(telegram_id=tg_id, username="email_finder", first_name="Finder")
+        )
+        user_id = u.id
+        await user_svc.adjust_balance(
+            BalanceAdjustmentDTO(
+                user_id=u.id,
+                currency=Currency.USD,
+                amount=Decimal("20.00"),
+                admin_id=1,
+                note="Test fund",
+            )
+        )
+        cat = await shop_svc.create_category(
+            CategoryCreateDTO(slug=f"cat-em-{secrets.token_hex(3)}", names_json={"en": "EmailSearchCat"})
+        )
+        cat_id = cat.id
+        prod = await shop_svc.create_product(
+            ProductCreateDTO(
+                category_id=cat.id,
+                slug=f"prod-em-{secrets.token_hex(3)}",
+                delivery_type=DeliveryType.MANUAL,
+                manual_prompt_key="shop.manual_input_prompt",
+                manual_prompts_json={"en": "email@gmail.com|password|2FA_32_character"},
+                price_usd=Decimal("4.20"),
+                price_irt=Decimal("1260000"),
+                manual_stock_count=5,
+                titles_json={"en": "Gemini Test"},
+            )
+        )
+        prod_id = prod.id
+        res = await shop_svc.purchase_product(
+            PurchaseRequestDTO(
+                user_id=u.id,
+                product_id=prod.id,
+                quantity=1,
+                currency=Currency.USD,
+                fulfillment_input=f"{unique_email}|MyPass123|12345678",
+            )
+        )
+
+        # 1. UserService.search_users finds Telegram user by order fulfillment_input email!
+        found_users = await user_svc.search_users(unique_email)
+        assert any(item.id == u.id for item in found_users)
+
+        # 2. ShopService.list_orders(search=...) finds the exact order!
+        found_orders = await shop_svc.list_orders(search=unique_email)
+        assert any(o.id == res.order.id for o in found_orders)
+    finally:
+        async with db_session_factory() as session:
+            async with session.begin():
+                if user_id is not None:
+                    await session.execute(delete(Order).where(Order.user_id == user_id))
+                    await session.execute(delete(WalletLedger).where(WalletLedger.user_id == user_id))
+                    await session.execute(delete(User).where(User.id == user_id))
+                if prod_id is not None:
+                    await session.execute(delete(Product).where(Product.id == prod_id))
+                if cat_id is not None:
+                    await session.execute(delete(Category).where(Category.id == cat_id))

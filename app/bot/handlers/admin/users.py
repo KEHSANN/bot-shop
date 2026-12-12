@@ -238,12 +238,12 @@ async def cb_users_list(
 
 @router.callback_query(AdmCB.filter((F.sec == "usr") & (F.act == "search")))
 async def cb_users_search_prompt(callback: CallbackQuery, state: FSMContext) -> None:
-    """Prompt admin for Telegram ID, @username, or name query."""
+    """Prompt admin for Telegram ID, @username, Email/Gmail, or name query."""
     await state.set_state(AdminStates.waiting_user_search)
     await safe_edit_or_send(
         callback,
-        "🔍 <b>Search Member</b>\n\n"
-        "Send numeric <code>telegram_id</code>, <code>@username</code>, or first/last name:",
+        "🔍 <b>Search Member / Email</b>\n\n"
+        "Send numeric <code>telegram_id</code>, <code>@username</code>, <b>Email / Gmail</b>, or first/last name:",
         reply_markup=build_admin_cancel_kb(sec="usr", act="menu"),
     )
 
@@ -254,14 +254,21 @@ async def msg_users_search_execute(
     state: FSMContext,
     **data: Any,
 ) -> None:
-    """Execute user search by numeric telegram_id, @username, or name."""
+    """Execute user search by numeric telegram_id, @username, Email/Gmail, or name."""
     query = (message.text or "").strip()
     if not query:
         await safe_edit_or_send(
             message,
-            "❌ Please send a valid search term (Telegram ID, @username, or name).",
+            "❌ Please send a valid search term (Telegram ID, @username, Email/Gmail, or name).",
             reply_markup=build_admin_cancel_kb(sec="usr", act="menu"),
         )
+        return
+
+    # If the admin typed an email address (contains '@' and not starting with '@'), show both matching Users & Orders.
+    if "@" in query and not query.startswith("@"):
+        from app.bot.handlers.admin.catalog import _render_order_email_search_results
+
+        await _render_order_email_search_results(message, query, state, data)
         return
 
     try:
@@ -274,7 +281,7 @@ async def msg_users_search_execute(
         if not matches:
             matches = await user_service.search_users(query, limit=15)
     except ShopBotError as exc:
-        await state.clear()
+        await clear_admin_fsm_preserving_nav(state)
         await safe_edit_or_send(
             message,
             f"⚠️ {escape_html(exc.message)}",

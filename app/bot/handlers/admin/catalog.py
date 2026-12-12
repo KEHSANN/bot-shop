@@ -11,6 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot.handlers.admin.common import (
+    ADMIN_LAST_SEARCH_KEY,
     clear_admin_fsm_preserving_nav,
     fmt_dt,
     get_optional_service,
@@ -32,6 +33,7 @@ from app.bot.keyboards.admin_kb import (
     build_categories_list_kb,
     build_category_detail_kb,
     build_dual_color_picker_kb,
+    build_email_search_results_kb,
     build_order_detail_kb,
     build_orders_list_kb,
     build_product_detail_kb,
@@ -668,6 +670,145 @@ async def _render_orders_list(
 @router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act.in_({"list", "pending"}))))
 async def cb_orders_list(callback: CallbackQuery, callback_data: AdmCB, state: FSMContext, **data: Any) -> None:
     await _render_orders_list(callback, callback_data.act, state, data)
+
+
+async def _search_orders_safe(shop_service: Any, query: str, *, limit: int = 20) -> list[Any]:
+    try:
+        return await shop_service.list_orders(status=None, limit=limit, search=query)
+    except TypeError:
+        all_orders = await shop_service.list_orders(status=None, limit=200)
+        q_low = query.lower()
+        return [
+            o
+            for o in all_orders
+            if q_low in (o.fulfillment_input or "").lower()
+            or q_low in (o.fulfillment_note or "").lower()
+            or q_low in (o.order_number or "").lower()
+        ][:limit]
+
+
+async def _render_order_email_search_results(
+    target: CallbackQuery | Message,
+    query: str,
+    state: FSMContext | None,
+    data: dict[str, Any],
+    *,
+    is_back: bool = False,
+) -> None:
+    """Search both Orders and Users by email/Gmail/order# and display clickable results."""
+    await clear_admin_fsm_preserving_nav(state)
+    if state is not None:
+        await state.update_data(**{ADMIN_LAST_SEARCH_KEY: query})
+    await nav_enter(state, sec="ord", act="search_res", target_id=0, page=0, is_back=is_back)
+
+    matched_orders: list[Any] = []
+    matched_users_by_id: dict[int, Any] = {}
+    try:
+        shop_service = get_service(data, "shop_service")
+        matched_orders = await _search_orders_safe(shop_service, query, limit=20)
+    except ShopBotError as exc:
+        await safe_edit_or_send(
+            target,
+            f"⚠️ {escape_html(exc.message)}",
+            reply_markup=build_admin_back_kb(sec="ord", act="list"),
+        )
+        return
+
+    user_service = get_optional_service(data, "user_service")
+    if user_service is not None:
+        try:
+            for u in await user_service.search_users(query, limit=15):
+                matched_users_by_id[u.id] = u
+        except Exception as exc:
+            logger.debug("User search during email lookup failed: %s", exc)
+        for o in matched_orders:
+            if o.user_id not in matched_users_by_id:
+                try:
+                    u = await user_service.get_by_id(o.user_id)
+                    matched_users_by_id[u.id] = u
+                except Exception:
+                    pass
+
+    matched_users = list(matched_users_by_id.values())
+    back_cb, back_label = await nav_back_button_args(
+        state,
+        default_sec="ord",
+        default_act="list",
+        default_label="🔙 Back to Orders",
+    )
+
+    lines = [f"🔍 <b>Email / Order Search:</b> <code>{escape_html(query)}</code>\n"]
+    if not matched_users and not matched_orders:
+        lines.append("No matching customer or order found for this email / query.")
+    else:
+        lines.append(f"👤 <b>Matching Customers ({len(matched_users)}):</b>")
+        if not matched_users:
+            lines.append("<i>None</i>")
+        else:
+            for u in matched_users[:10]:
+                uname = f"@{escape_html(u.username)}" if u.username else "-"
+                tg = f"<code>{u.telegram_id}</code>" if u.telegram_id else "web"
+                email_part = f" | <code>{escape_html(u.email)}</code>" if u.email else ""
+                lines.append(f"• User #{u.id} ({tg}, {uname}{email_part})")
+
+        lines.append(f"\n📋 <b>Matching Orders ({len(matched_orders)}):</b>")
+        if not matched_orders:
+            lines.append("<i>None</i>")
+        else:
+            for o in matched_orders[:15]:
+                amt = (
+                    f"{o.total_amount:,.0f} IRT"
+                    if o.currency.value == "IRT"
+                    else f"${o.total_amount:,.2f} {o.currency.value}"
+                )
+                inp = f"\n  ↳ <code>{escape_html(o.fulfillment_input[:70])}</code>" if o.fulfillment_input else ""
+                lines.append(
+                    f"• <code>{escape_html(o.order_number)}</code> | User #{o.user_id} | "
+                    f"<b>{amt}</b> | <code>{o.status.value}</code>{inp}"
+                )
+        lines.append("\n<i>Click any Customer or Order button below to inspect or manage:</i>")
+
+    await safe_edit_or_send(
+        target,
+        "\n".join(lines)[:3900],
+        reply_markup=build_email_search_results_kb(
+            matched_users,
+            matched_orders,
+            back_cb=back_cb,
+            back_label=back_label,
+        ),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act == "search")))
+async def cb_orders_search_prompt(callback: CallbackQuery, state: FSMContext) -> None:
+    """Prompt admin for an Email/Gmail, Order #, or username to search users and orders."""
+    await state.set_state(AdminStates.waiting_order_search)
+    await safe_edit_or_send(
+        callback,
+        "🔍 <b>Search by Email / Order</b>\n\n"
+        "Send a customer <b>Gmail / Email</b> (full or partial), <b>Order Number</b>, or <b>Telegram ID</b>.\n"
+        "Matching <b>Customer(s)</b> and <b>Order(s)</b> will be shown together:",
+        reply_markup=build_admin_cancel_kb(sec="ord", act="list"),
+    )
+
+
+@router.message(AdminStates.waiting_order_search)
+async def msg_orders_search_execute(
+    message: Message,
+    state: FSMContext,
+    **data: Any,
+) -> None:
+    """Execute email/order search and display matching Customers and Orders."""
+    query = (message.text or "").strip()
+    if not query:
+        await safe_edit_or_send(
+            message,
+            "❌ Please send an email address, order number, or user identifier.",
+            reply_markup=build_admin_cancel_kb(sec="ord", act="list"),
+        )
+        return
+    await _render_order_email_search_results(message, query, state, data)
 
 
 @router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act == "view")))

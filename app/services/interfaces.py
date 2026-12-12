@@ -146,7 +146,14 @@ class ShopServiceProtocol(Protocol):
 
     async def list_user_orders(self, user_id: int, *, limit: int = 20, offset: int = 0) -> list[OrderDTO]: ...
 
-    async def list_orders(self, *, status: OrderStatus | None = None, limit: int = 50, offset: int = 0) -> list[OrderDTO]: ...
+    async def list_orders(
+        self,
+        *,
+        status: OrderStatus | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        search: str | None = None,
+    ) -> list[OrderDTO]: ...
 
 
 @runtime_checkable

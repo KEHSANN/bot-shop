@@ -79,10 +79,23 @@ async def cb_admin_nav_back(
             return
 
     if sec == "ord":
-        from app.bot.handlers.admin.catalog import _render_order_card, _render_orders_list
+        from app.bot.handlers.admin.catalog import (
+            _render_order_card,
+            _render_order_email_search_results,
+            _render_orders_list,
+        )
+        from app.bot.handlers.admin.common import ADMIN_LAST_SEARCH_KEY
 
         if act in {"list", "pending"}:
             await _render_orders_list(callback, act, state, data, is_back=True)
+            return
+        if act == "search_res":
+            fsm_data = await state.get_data()
+            last_q = str(fsm_data.get(ADMIN_LAST_SEARCH_KEY) or "").strip()
+            if last_q:
+                await _render_order_email_search_results(callback, last_q, state, data, is_back=True)
+                return
+            await _render_orders_list(callback, "list", state, data, is_back=True)
             return
         if act == "view":
             await clear_admin_fsm_preserving_nav(state)

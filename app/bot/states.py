@@ -32,6 +32,7 @@ class AdminStates(StatesGroup):
     """FSM states for the in-bot /admin management console."""
 
     waiting_user_search = State()
+    waiting_order_search = State()
     waiting_balance_amount = State()
     waiting_balance_note = State()
     waiting_direct_message = State()

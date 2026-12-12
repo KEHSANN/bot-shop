@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -1134,12 +1134,47 @@ class ShopService:
         status: OrderStatus | None = None,
         limit: int = 50,
         offset: int = 0,
+        search: str | None = None,
     ) -> list[OrderDTO]:
-        """List orders globally for Admin review, optionally filtered by status."""
+        """List orders globally for Admin review, optionally filtered by status and search term."""
         async with self._session_factory() as session:
             stmt = select(Order).options(selectinload(Order.items))
             if status is not None:
                 stmt = stmt.where(Order.status == status.value)
+            cleaned = (search or "").strip()
+            if cleaned:
+                escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                pattern = f"%{escaped}%"
+                user_match = exists(
+                    select(1).where(
+                        User.id == Order.user_id,
+                        or_(
+                            User.email.ilike(pattern, escape="\\"),
+                            User.username.ilike(pattern, escape="\\"),
+                        ),
+                    )
+                )
+                search_filters: list[object] = [
+                    Order.fulfillment_input.ilike(pattern, escape="\\"),
+                    Order.fulfillment_note.ilike(pattern, escape="\\"),
+                    Order.order_number.ilike(pattern, escape="\\"),
+                    user_match,
+                ]
+                if cleaned.isdigit():
+                    num_val = int(cleaned)
+                    if num_val <= 2_147_483_647:
+                        search_filters.append(Order.id == num_val)
+                        search_filters.append(Order.user_id == num_val)
+                    if num_val <= 9_223_372_036_854_775_807:
+                        search_filters.append(
+                            exists(
+                                select(1).where(
+                                    User.id == Order.user_id,
+                                    User.telegram_id == num_val,
+                                )
+                            )
+                        )
+                stmt = stmt.where(or_(*search_filters))
             stmt = (
                 stmt.order_by(Order.created_at.desc(), Order.id.desc())
                 .limit(limit)

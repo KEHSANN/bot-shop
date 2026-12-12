@@ -9,11 +9,31 @@
   </div>
 </div>
 
+<!-- Search Bar -->
+<form method="get" action="/admin/orders" class="rounded-2xl bg-slate-900 border border-slate-800 p-4 mb-4 flex flex-wrap items-center gap-3">
+  <input type="hidden" name="status" value="{{ status_filter }}">
+  <input
+    type="text"
+    name="q"
+    value="{{ search_query | default('') }}"
+    placeholder="Search by Gmail / Email, Order #, or User ID..."
+    class="flex-1 min-w-[240px] rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+  >
+  <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white">
+    🔍 Search
+  </button>
+  {% if search_query %}
+  <a href="/admin/orders?status={{ status_filter }}" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300">
+    Reset
+  </a>
+  {% endif %}
+</form>
+
 <!-- Filter Tabs -->
 <div class="flex flex-wrap gap-2 mb-6 text-xs">
-  <a href="/admin/orders?status=all" class="px-3.5 py-1.5 rounded-xl font-semibold {% if status_filter == 'all' %}bg-blue-600 text-white{% else %}bg-slate-900 border border-slate-800 text-slate-300{% endif %}">All</a>
+  <a href="/admin/orders?status=all{% if search_query %}&q={{ search_query | urlencode }}{% endif %}" class="px-3.5 py-1.5 rounded-xl font-semibold {% if status_filter == 'all' %}bg-blue-600 text-white{% else %}bg-slate-900 border border-slate-800 text-slate-300{% endif %}">All</a>
   {% for st in order_statuses %}
-  <a href="/admin/orders?status={{ st }}" class="px-3.5 py-1.5 rounded-xl font-semibold {% if status_filter == st %}bg-blue-600 text-white{% else %}bg-slate-900 border border-slate-800 text-slate-300{% endif %}">{{ st }}</a>
+  <a href="/admin/orders?status={{ st }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}" class="px-3.5 py-1.5 rounded-xl font-semibold {% if status_filter == st %}bg-blue-600 text-white{% else %}bg-slate-900 border border-slate-800 text-slate-300{% endif %}">{{ st }}</a>
   {% endfor %}
 </div>
 

@@ -6,7 +6,7 @@ import asyncio
 import re
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -258,6 +258,15 @@ class UserService:
                     " ",
                     func.coalesce(User.last_name, ""),
                 )
+                order_email_match = exists(
+                    select(1).where(
+                        Order.user_id == User.id,
+                        or_(
+                            Order.fulfillment_input.ilike(pattern, escape="\\"),
+                            Order.fulfillment_note.ilike(pattern, escape="\\"),
+                        ),
+                    )
+                )
                 stmt = (
                     select(User)
                     .where(
@@ -268,6 +277,7 @@ class UserService:
                             User.first_name.ilike(pattern, escape="\\"),
                             User.last_name.ilike(pattern, escape="\\"),
                             full_name.ilike(pattern, escape="\\"),
+                            order_email_match,
                         )
                     )
                     .order_by(User.id.desc())
