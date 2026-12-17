@@ -59,6 +59,10 @@ from app.services.interfaces import (
     SupportServiceProtocol,
     UserServiceProtocol,
 )
+from app.services.lootpaglu_service import (
+    LootPagluIntegrationService,
+    detect_lootpaglu_product_spec,
+)
 from app.services.muse_service import (
     MuseIntegrationService,
     detect_muse_product_spec,
@@ -277,6 +281,10 @@ async def _resolve_manual_prompt_for_product(
     guide_url: str,
     guide_label: str,
 ) -> tuple[bool, str, str | None]:
+    muse_spec = detect_muse_product_spec(detail)
+    if (muse_spec is not None and muse_spec.mode == "redeem") or detect_lootpaglu_product_spec(detail) is not None:
+        return False, "", None
+
     raw_prompt = (
         detail.manual_prompts_json.get(STOREFRONT_LANG)
         or detail.manual_prompts_json.get(DEFAULT_LANGUAGE)
@@ -869,6 +877,36 @@ async def storefront_purchase_api(
     fulfillment_input = str(payload.get("fulfillment_input") or "").strip() or None
 
     detail = await shop_service.get_product_detail(product_id)
+    lp_spec = detect_lootpaglu_product_spec(detail)
+    if lp_spec is not None:
+        user = await user_service.get_by_id(customer.user_id)
+        active_lp = LootPagluIntegrationService(
+            session_factory=getattr(request.app.state, "session_factory", None)
+            or getattr(shop_service, "_session_factory", None),
+            settings=settings,
+        )
+        outcome = await active_lp.fulfill_order(
+            shop_service=shop_service,
+            user=user,
+            product=detail,
+            spec=lp_spec,
+            quantity=quantity,
+            currency=Currency.IRT,
+            lang=STOREFRONT_LANG,
+            bot=getattr(request.app.state, "bot", None),
+            settings=settings,
+        )
+        refreshed_user = await user_service.get_by_id(customer.user_id)
+        return JSONResponse(
+            {
+                "ok": True,
+                "order": outcome.order.model_dump(mode="json"),
+                "delivered_items": outcome.delivered_items,
+                "new_balance": str(outcome.new_balance),
+                "user": _serialize_customer(refreshed_user),
+            }
+        )
+
     muse_spec = detect_muse_product_spec(detail)
     if muse_spec is not None:
         user = await user_service.get_by_id(customer.user_id)

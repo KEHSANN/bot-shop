@@ -20,6 +20,8 @@ from app.bot.keyboards.admin_kb import (
     build_cms_menu_kb,
     build_cms_translations_list_kb,
     build_dual_color_picker_kb,
+    build_lootpaglu_api_kb,
+    build_lootpaglu_products_kb,
     build_muse_api_kb,
     build_settings_kb,
     build_ui_button_detail_kb,
@@ -33,6 +35,14 @@ from app.core.constants import COLOR_PALETTE, SUPPORTED_LANGUAGES, SettingKey, i
 from app.core.exceptions import ShopBotError, ValidationError
 from app.core.logging import get_logger
 from app.core.security import escape_html
+from app.services.lootpaglu_service import (
+    DEFAULT_LOOTPAGLU_BASE_URL,
+    LootPagluIntegrationService,
+    decrypt_lootpaglu_api_key,
+    encrypt_lootpaglu_api_key,
+    mask_lootpaglu_api_key,
+    normalize_lootpaglu_currency,
+)
 from app.services.muse_service import (
     DEFAULT_MUSE_BASE_URL,
     MuseIntegrationService,
@@ -83,6 +93,8 @@ async def _render_settings_view(target: CallbackQuery | Message, data: dict[str,
         fjoin_en = await cms_service.get_setting(SettingKey.FORCE_JOIN_ENABLED.value, "false")
         fjoin_ch = await cms_service.get_setting(SettingKey.FORCE_JOIN_CHANNELS.value, "")
         muse_key_raw = await cms_service.get_setting(SettingKey.MUSE_API_KEY.value, "")
+        lp_key_raw = await cms_service.get_setting(SettingKey.LOOTPAGLU_API_KEY.value, "")
+        lp_svc_id = await cms_service.get_setting(SettingKey.LOOTPAGLU_CHATGPT_SERVICE_ID.value, "")
     except ShopBotError as exc:
         await safe_edit_or_send(target, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="cms", act="menu"))
         return
@@ -97,6 +109,12 @@ async def _render_settings_view(target: CallbackQuery | Message, data: dict[str,
         or (cfg.MUSE_API_KEY or "").strip()
     )
     muse_display = mask_muse_api_key(resolved_muse_key)
+    resolved_lp_key = (
+        decrypt_lootpaglu_api_key(lp_key_raw or "", cfg.ENCRYPTION_KEY)
+        or (cfg.LOOTPAGLU_API_KEY or "").strip()
+    )
+    lp_display = mask_lootpaglu_api_key(resolved_lp_key)
+    lp_svc_display = (lp_svc_id or cfg.LOOTPAGLU_CHATGPT_SERVICE_ID or "").strip() or "Not linked"
     text = (
         f"⚙️ <b>Application Settings</b>\n\n"
         f"🛠 Maintenance Mode: <b>{'ON' if maint_on else 'OFF'}</b>\n"
@@ -105,7 +123,8 @@ async def _render_settings_view(target: CallbackQuery | Message, data: dict[str,
         f"📌 Pinned Products Limit: <b>{escape_html(pin_lim or '4')}</b>\n"
         f"⚠️ Default Low-Stock Threshold: <b>{escape_html(low_stk or '5')}</b>\n"
         f"📖 Guide URL: <code>{guide_display}</code>\n"
-        f"🎵 Muse Partner API Key: <code>{escape_html(muse_display)}</code>"
+        f"🎵 Muse Partner API Key: <code>{escape_html(muse_display)}</code>\n"
+        f"🤖 LootPaglu API Key: <code>{escape_html(lp_display)}</code> (ChatGPT: <code>{escape_html(lp_svc_display)}</code>)"
     )
     await safe_edit_or_send(
         target,
@@ -152,6 +171,61 @@ async def _render_muse_api_view(target: CallbackQuery | Message, data: dict[str,
         lines.append("\nℹ️ Tap <b>🔑 Set Muse API Key</b> below to connect your MusePromote API key.")
 
     await safe_edit_or_send(target, "\n".join(lines), reply_markup=build_muse_api_kb())
+
+
+def _get_lootpaglu_integration(data: dict[str, Any]) -> LootPagluIntegrationService:
+    existing = data.get("lootpaglu_service")
+    if isinstance(existing, LootPagluIntegrationService):
+        return existing
+    session_factory = data.get("session_factory")
+    if session_factory is None:
+        cms = data.get("cms_service")
+        session_factory = getattr(cms, "_session_factory", None)
+    return LootPagluIntegrationService(
+        session_factory=session_factory,
+        settings=data.get("settings") or get_settings(),
+    )
+
+
+async def _render_lootpaglu_api_view(target: CallbackQuery | Message, data: dict[str, Any]) -> None:
+    lp = _get_lootpaglu_integration(data)
+    summary = await lp.get_status_summary()
+    cur = summary["default_currency"]
+    lines = [
+        "🤖 <b>LootPaglu API (ChatGPT Auto-Delivery)</b>",
+        "",
+        f"🌐 Base URL: <code>{escape_html(summary['base_url'])}</code>",
+        f"🔑 API Key: <code>{escape_html(summary['masked_key'])}</code>",
+        f"💱 Payment Wallet: <b>{escape_html(cur.upper())}</b>",
+        f"🔗 Linked ChatGPT Service ID: <code>{escape_html(summary['chatgpt_service_id'] or 'Not linked')}</code>",
+    ]
+    profile = summary.get("profile")
+    if profile is not None:
+        lines.extend(
+            [
+                "",
+                f"👤 User ID: <code>{profile.user_id}</code>",
+                f"💵 Crypto Wallet: <b>{profile.wallet_crypto}</b>",
+                f"🇮🇳 INR Wallet: <b>{profile.wallet_inr}</b>",
+                f"📊 Total Spent: <b>{profile.total_spent}</b>",
+            ]
+        )
+    linked = summary.get("linked_service")
+    if linked is not None:
+        lines.append(
+            f"\n✅ <b>Linked Service:</b> {escape_html(linked.name)} (<code>{escape_html(linked.service_id)}</code>)\n"
+            f"📦 Live Stock: <b>{linked.available_stock}</b> | Crypto: <b>${linked.crypto_price}</b> | INR: <b>₹{linked.upi_price}</b>"
+        )
+    elif summary.get("services_count") is not None:
+        lines.append(
+            f"\n📦 Available API Services: <b>{summary['services_count']}</b> — tap <b>📦 Browse Products</b> to pick your ChatGPT service."
+        )
+    if summary.get("error"):
+        lines.append(f"\n⚠️ Status Detail: <code>{escape_html(str(summary['error'])[:250])}</code>")
+    elif not summary["configured"]:
+        lines.append("\nℹ️ Tap <b>🔑 Set API Key</b> below to connect your LootPaglu <code>X-API-Key</code>.")
+
+    await safe_edit_or_send(target, "\n".join(lines), reply_markup=build_lootpaglu_api_kb(currency=cur))
 
 
 @router.callback_query(AdmCB.filter((F.sec == "cms") & (F.act == "menu")))
@@ -378,6 +452,82 @@ async def msg_cms_text_save(message: Message, state: FSMContext, **data: Any) ->
             await cms_service.set_setting(SettingKey.MUSE_API_BASE_URL.value, new_url)
             await state.clear()
             await _render_muse_api_view(message, data)
+            return
+
+        if mode == "lp_api_key":
+            try:
+                await message.delete()
+            except Exception:
+                pass
+            if raw.lower() in {"clear", "none", "-"}:
+                stored = ""
+            else:
+                if any(ch.isspace() for ch in raw) or len(raw) < 8:
+                    await safe_edit_or_send(
+                        message,
+                        "❌ Invalid API key format. Send the exact LootPaglu <code>X-API-Key</code> (no spaces), or <code>clear</code>.",
+                        reply_markup=build_admin_cancel_kb(sec="set", act="lp"),
+                    )
+                    return
+                cfg = data.get("settings") or get_settings()
+                stored = encrypt_lootpaglu_api_key(raw, cfg.ENCRYPTION_KEY)
+            await cms_service.set_setting(SettingKey.LOOTPAGLU_API_KEY.value, stored)
+            await state.clear()
+            await _render_lootpaglu_api_view(message, data)
+            return
+
+        if mode == "lp_api_base_url":
+            new_url = DEFAULT_LOOTPAGLU_BASE_URL if raw.lower() in {"default", "reset", "clear", "-"} else raw.rstrip("/")
+            if not new_url.lower().startswith(("https://", "http://")) or any(ch.isspace() for ch in new_url):
+                await safe_edit_or_send(
+                    message,
+                    f"❌ Invalid Base URL. Expected <code>{DEFAULT_LOOTPAGLU_BASE_URL}</code>.",
+                    reply_markup=build_admin_cancel_kb(sec="set", act="lp"),
+                )
+                return
+            await cms_service.set_setting(SettingKey.LOOTPAGLU_API_BASE_URL.value, new_url)
+            await state.clear()
+            await _render_lootpaglu_api_view(message, data)
+            return
+
+        if mode == "lp_chatgpt_service_id":
+            new_sid = "" if raw.lower() in {"clear", "none", "-"} else raw.strip()
+            if new_sid and (any(ch.isspace() for ch in new_sid) or len(new_sid) > 80):
+                await safe_edit_or_send(
+                    message,
+                    "❌ Invalid service_id (no spaces, max 80 chars). Example: <code>Paglu_1</code>.",
+                    reply_markup=build_admin_cancel_kb(sec="set", act="lp"),
+                )
+                return
+            await cms_service.set_setting(SettingKey.LOOTPAGLU_CHATGPT_SERVICE_ID.value, new_sid)
+            await state.clear()
+            await _render_lootpaglu_api_view(message, data)
+            return
+
+        if mode == "lp_lookup_order":
+            lp = _get_lootpaglu_integration(data)
+            client = await lp.get_client()
+            await state.clear()
+            try:
+                item = await client.get_order(raw)
+            except Exception as exc:
+                await safe_edit_or_send(
+                    message,
+                    f"⚠️ Order lookup failed: <code>{escape_html(str(exc)[:250])}</code>",
+                    reply_markup=build_admin_back_kb(sec="set", act="lp", label="🔙 Back to LootPaglu API"),
+                )
+                return
+            delivered_text = "\n".join(item.delivered_products) if item.delivered_products else "-"
+            await safe_edit_or_send(
+                message,
+                f"🧾 <b>LootPaglu Order Details</b>\n\n"
+                f"🆔 Order ID: <code>{escape_html(item.order_id)}</code>\n"
+                f"📦 Service: <b>{escape_html(item.service)}</b> × {item.quantity}\n"
+                f"💰 Amount: <b>{item.amount}</b>\n"
+                f"📌 Status: <code>{escape_html(item.status)}</code>\n\n"
+                f"🔐 <b>Delivered:</b>\n<pre>{escape_html(delivered_text[:2500])}</pre>",
+                reply_markup=build_admin_back_kb(sec="set", act="lp", label="🔙 Back to LootPaglu API"),
+            )
             return
 
         if mode == "upsert":
@@ -680,4 +830,219 @@ async def cb_settings_muse_boosts(callback: CallbackQuery, **data: Any) -> None:
         callback,
         "\n".join(lines)[:3900],
         reply_markup=build_admin_back_kb(sec="set", act="muse", label="🔙 Back to Muse API"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp")))
+async def cb_settings_lootpaglu_view(callback: CallbackQuery, state: FSMContext, **data: Any) -> None:
+    await state.clear()
+    await _render_lootpaglu_api_view(callback, data)
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_key")))
+async def cb_settings_lootpaglu_key_prompt(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(AdminStates.waiting_cms_text)
+    await state.update_data(cms_mode="lp_api_key")
+    await safe_edit_or_send(
+        callback,
+        "🔑 <b>Set LootPaglu API Key</b>\n\n"
+        "Send your <code>X-API-Key</code> value (your message will be deleted automatically and stored encrypted).\n"
+        "Send <code>clear</code> to remove the stored key:",
+        reply_markup=build_admin_cancel_kb(sec="set", act="lp"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_url")))
+async def cb_settings_lootpaglu_url_prompt(callback: CallbackQuery, state: FSMContext, **data: Any) -> None:
+    lp = _get_lootpaglu_integration(data)
+    base_url, _, _, _ = await lp.resolve_config()
+    await state.set_state(AdminStates.waiting_cms_text)
+    await state.update_data(cms_mode="lp_api_base_url")
+    await safe_edit_or_send(
+        callback,
+        f"🌐 <b>Set LootPaglu API Base URL</b>\n\n"
+        f"Current: <code>{escape_html(base_url)}</code>\n\n"
+        f"Send new URL (e.g. <code>{DEFAULT_LOOTPAGLU_BASE_URL}</code>) or <code>default</code>:",
+        reply_markup=build_admin_cancel_kb(sec="set", act="lp"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_svc")))
+async def cb_settings_lootpaglu_svc_prompt(callback: CallbackQuery, state: FSMContext, **data: Any) -> None:
+    lp = _get_lootpaglu_integration(data)
+    _, _, _, current_sid = await lp.resolve_config()
+    await state.set_state(AdminStates.waiting_cms_text)
+    await state.update_data(cms_mode="lp_chatgpt_service_id")
+    await safe_edit_or_send(
+        callback,
+        f"🔗 <b>Set ChatGPT LootPaglu Service ID</b>\n\n"
+        f"Current: <code>{escape_html(current_sid or 'Not linked')}</code>\n\n"
+        f"Send the exact <code>service_id</code> from LootPaglu (e.g. <code>Paglu_1</code>) or <code>clear</code>:",
+        reply_markup=build_admin_cancel_kb(sec="set", act="lp"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_cur")))
+async def cb_settings_lootpaglu_toggle_currency(callback: CallbackQuery, **data: Any) -> None:
+    try:
+        cms_service = get_service(data, "cms_service")
+        curr = await cms_service.get_setting(SettingKey.LOOTPAGLU_DEFAULT_CURRENCY.value, "crypto")
+        next_cur = "inr" if normalize_lootpaglu_currency(curr) == "crypto" else "crypto"
+        await cms_service.set_setting(SettingKey.LOOTPAGLU_DEFAULT_CURRENCY.value, next_cur)
+    except ShopBotError as exc:
+        await safe_answer_callback(callback, exc.message, show_alert=True)
+        return
+    await _render_lootpaglu_api_view(callback, data)
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_prods")))
+async def cb_settings_lootpaglu_products(callback: CallbackQuery, state: FSMContext, **data: Any) -> None:
+    lp = _get_lootpaglu_integration(data)
+    _, _, _, current_sid = await lp.resolve_config()
+    client = await lp.get_client()
+    try:
+        services = await client.list_products()
+    except Exception as exc:
+        await safe_edit_or_send(
+            callback,
+            f"⚠️ Could not fetch LootPaglu products: <code>{escape_html(str(exc)[:250])}</code>",
+            reply_markup=build_admin_back_kb(sec="set", act="lp", label="🔙 Back to LootPaglu API"),
+        )
+        return
+
+    await state.update_data(lp_service_ids=[s.service_id for s in services[:25]])
+    lines = ["📦 <b>LootPaglu Available Services</b> (tap one to bind to ChatGPT test product):\n"]
+    if not services:
+        lines.append("No services returned by LootPaglu API.")
+    for s in services[:25]:
+        mark = "✅ " if current_sid and s.service_id == current_sid else "• "
+        lines.append(
+            f"{mark}<code>{escape_html(s.service_id)}</code> — <b>{escape_html(s.name)}</b> | "
+            f"Stock: <b>{s.available_stock}</b> | Crypto: <b>${s.crypto_price}</b> | INR: <b>₹{s.upi_price}</b>"
+        )
+    await safe_edit_or_send(
+        callback,
+        "\n".join(lines)[:3900],
+        reply_markup=build_lootpaglu_products_kb(services, selected_service_id=current_sid),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_pick")))
+async def cb_settings_lootpaglu_pick_service(
+    callback: CallbackQuery,
+    callback_data: AdmCB,
+    state: FSMContext,
+    **data: Any,
+) -> None:
+    fsm_data = await state.get_data()
+    service_ids = fsm_data.get("lp_service_ids")
+    idx = callback_data.id
+    chosen: str | None = None
+    if isinstance(service_ids, list) and 0 <= idx < len(service_ids):
+        chosen = str(service_ids[idx])
+    else:
+        try:
+            lp = _get_lootpaglu_integration(data)
+            services = await (await lp.get_client()).list_products()
+            if 0 <= idx < len(services):
+                chosen = services[idx].service_id
+        except Exception:
+            chosen = None
+
+    if not chosen:
+        await safe_answer_callback(callback, "Service not found; please refresh list.", show_alert=True)
+        return
+
+    try:
+        cms_service = get_service(data, "cms_service")
+        await cms_service.set_setting(SettingKey.LOOTPAGLU_CHATGPT_SERVICE_ID.value, chosen)
+    except ShopBotError as exc:
+        await safe_answer_callback(callback, exc.message, show_alert=True)
+        return
+
+    await state.clear()
+    await safe_answer_callback(callback, f"✅ Linked ChatGPT → {chosen}")
+    await _render_lootpaglu_api_view(callback, data)
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_ords")))
+async def cb_settings_lootpaglu_orders(callback: CallbackQuery, **data: Any) -> None:
+    lp = _get_lootpaglu_integration(data)
+    client = await lp.get_client()
+    try:
+        page_res = await client.list_orders(page=1, limit=10)
+    except Exception as exc:
+        await safe_edit_or_send(
+            callback,
+            f"⚠️ Could not fetch LootPaglu orders: <code>{escape_html(str(exc)[:250])}</code>",
+            reply_markup=build_admin_back_kb(sec="set", act="lp", label="🔙 Back to LootPaglu API"),
+        )
+        return
+
+    lines = [f"📜 <b>Recent LootPaglu Orders</b> (Total: {page_res.total_orders}):\n"]
+    if not page_res.orders:
+        lines.append("No orders found.")
+    for o in page_res.orders:
+        preview = o.delivered_products[0][:65] if o.delivered_products else "-"
+        lines.append(
+            f"• <code>{escape_html(o.order_id)}</code> | {escape_html(o.service)} ×{o.quantity} | "
+            f"<b>{o.amount}</b> | <code>{escape_html(o.status)}</code>\n"
+            f"  <code>{escape_html(preview)}</code>"
+        )
+    await safe_edit_or_send(
+        callback,
+        "\n".join(lines)[:3900],
+        reply_markup=build_admin_back_kb(sec="set", act="lp", label="🔙 Back to LootPaglu API"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_find")))
+async def cb_settings_lootpaglu_find_order(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(AdminStates.waiting_cms_text)
+    await state.update_data(cms_mode="lp_lookup_order")
+    await safe_edit_or_send(
+        callback,
+        "🔍 <b>Lookup LootPaglu Order Details</b>\n\n"
+        "Send the exact LootPaglu <code>order_id</code> (e.g. <code>api_1784457294493_e9fhz</code>):",
+        reply_markup=build_admin_cancel_kb(sec="set", act="lp"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "lp_stat")))
+async def cb_settings_lootpaglu_stats(callback: CallbackQuery, **data: Any) -> None:
+    lp = _get_lootpaglu_integration(data)
+    client = await lp.get_client()
+    try:
+        st = await client.get_stats()
+    except Exception as exc:
+        await safe_edit_or_send(
+            callback,
+            f"⚠️ Could not fetch LootPaglu stats: <code>{escape_html(str(exc)[:250])}</code>",
+            reply_markup=build_admin_back_kb(sec="set", act="lp", label="🔙 Back to LootPaglu API"),
+        )
+        return
+
+    lines = ["📊 <b>LootPaglu Account Statistics</b>\n"]
+    if st.deposits:
+        lines.append(
+            "💳 <b>Deposits:</b> "
+            + " | ".join(f"{k}: <b>{v}</b>" for k, v in st.deposits.items())
+        )
+    if st.sales:
+        lines.append(
+            "🛒 <b>Sales:</b> "
+            + " | ".join(f"{k}: <b>{v}</b>" for k, v in st.sales.items())
+        )
+    if st.products_breakdown:
+        lines.append("\n📦 <b>Products Breakdown:</b>")
+        for row in st.products_breakdown[:12]:
+            lines.append(
+                f"• <code>{escape_html(str(row.get('service_id', '')))}</code> "
+                f"{escape_html(str(row.get('name', '')))} — Qty: <b>{row.get('quantity_sold', 0)}</b> | "
+                f"Rev: <b>{row.get('revenue', 0)}</b>"
+            )
+    await safe_edit_or_send(
+        callback,
+        "\n".join(lines)[:3900],
+        reply_markup=build_admin_back_kb(sec="set", act="lp", label="🔙 Back to LootPaglu API"),
     )

@@ -244,6 +244,38 @@
         </div>
       </div>
 
+      <div class="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-3">
+        <div class="text-slate-200 font-bold">🤖 LootPaglu API (Automated ChatGPT Account Delivery)</div>
+        <div>
+          <label class="block text-slate-300 font-semibold mb-1">LootPaglu Base URL</label>
+          <input type="url" name="lootpaglu_api_base_url" value="{{ settings_map.get('lootpaglu_api_base_url') or 'https://lootpaglu.in' }}" placeholder="https://lootpaglu.in" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-white font-mono">
+        </div>
+        <div>
+          <label class="block text-slate-300 font-semibold mb-1">
+            LootPaglu API Key (X-API-Key)
+            {% if settings_map.get('lootpaglu_api_key') %}
+            <span class="ml-2 text-emerald-400 font-mono">Saved: {{ settings_map.get('lootpaglu_api_key') }}</span>
+            {% else %}
+            <span class="ml-2 text-amber-400">Not configured</span>
+            {% endif %}
+          </label>
+          <input type="password" name="lootpaglu_api_key" value="" autocomplete="new-password" placeholder="Leave blank to keep existing key, or paste new X-API-Key (type 'clear' to remove)" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-white font-mono">
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-300 font-semibold mb-1">Upstream Wallet Currency</label>
+            <select name="lootpaglu_default_currency" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-white">
+              <option value="crypto" {% if (settings_map.get('lootpaglu_default_currency') or 'crypto') == 'crypto' %}selected{% endif %}>Crypto (USDT / TRX Balance)</option>
+              <option value="inr" {% if settings_map.get('lootpaglu_default_currency') == 'inr' %}selected{% endif %}>INR (Wallet Balance)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-300 font-semibold mb-1">ChatGPT Service ID</label>
+            <input type="text" name="lootpaglu_chatgpt_service_id" value="{{ settings_map.get('lootpaglu_chatgpt_service_id', '') }}" placeholder="e.g. Paglu_1 (or pick in /admin)" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-white font-mono">
+          </div>
+        </div>
+      </div>
+
       <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold">
         Save Runtime Settings
       </button>

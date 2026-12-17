@@ -211,3 +211,7 @@ class SettingKey(str, Enum):
     FORCE_JOIN_CHANNELS = "force_join_channels"
     MUSE_API_BASE_URL = "muse_api_base_url"
     MUSE_API_KEY = "muse_api_key"
+    LOOTPAGLU_API_BASE_URL = "lootpaglu_api_base_url"
+    LOOTPAGLU_API_KEY = "lootpaglu_api_key"
+    LOOTPAGLU_DEFAULT_CURRENCY = "lootpaglu_default_currency"
+    LOOTPAGLU_CHATGPT_SERVICE_ID = "lootpaglu_chatgpt_service_id"

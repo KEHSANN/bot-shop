@@ -108,6 +108,12 @@ class Settings(BaseSettings):
     MUSE_API_BASE_URL: str = "https://mwhrnueow.click"
     MUSE_API_KEY: str = Field(default="", repr=False)
 
+    # LootPaglu API (Automated ChatGPT & digital accounts delivery)
+    LOOTPAGLU_API_BASE_URL: str = "https://lootpaglu.in"
+    LOOTPAGLU_API_KEY: str = Field(default="", repr=False)
+    LOOTPAGLU_DEFAULT_CURRENCY: str = "crypto"
+    LOOTPAGLU_CHATGPT_SERVICE_ID: str = ""
+
     @field_validator("ADMIN_TELEGRAM_IDS", mode="before")
     @classmethod
     def _parse_admin_ids(cls, value: Any) -> list[int]:

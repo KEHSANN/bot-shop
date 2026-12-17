@@ -57,6 +57,10 @@ from app.database.models import AppSetting
 from app.locales.i18n import TranslationService
 from app.services.dtos import OrderDTO, ProductDetailDTO, PurchaseRequestDTO, UserDTO
 from app.services.interfaces import CMSServiceProtocol, ShopServiceProtocol
+from app.services.lootpaglu_service import (
+    LootPagluIntegrationService,
+    detect_lootpaglu_product_spec,
+)
 from app.services.muse_service import (
     CODE_WATCH_COOLDOWN_SECONDS,
     CODE_WATCH_DURATION_SECONDS,
@@ -594,6 +598,8 @@ def _product_requires_manual_input(product: ProductDetailDTO) -> bool:
     muse_spec = detect_muse_product_spec(product)
     if muse_spec is not None:
         return muse_spec.mode == "boost"
+    if detect_lootpaglu_product_spec(product) is not None:
+        return False
     has_key = bool(product.manual_prompt_key and product.manual_prompt_key.strip())
     has_prompts = bool(
         product.manual_prompts_json
@@ -611,6 +617,17 @@ def _resolve_muse_service(
         return muse_service
     session_factory = getattr(shop_service, "_session_factory", None)
     return MuseIntegrationService(session_factory=session_factory, settings=settings)
+
+
+def _resolve_lootpaglu_service(
+    lootpaglu_service: LootPagluIntegrationService | None,
+    shop_service: ShopServiceProtocol,
+    settings: Settings | None,
+) -> LootPagluIntegrationService:
+    if lootpaglu_service is not None:
+        return lootpaglu_service
+    session_factory = getattr(shop_service, "_session_factory", None)
+    return LootPagluIntegrationService(session_factory=session_factory, settings=settings)
 
 
 def _format_muse_boost_queued_text(
@@ -677,8 +694,9 @@ async def cb_purchase_product(
     cms_service: CMSServiceProtocol | None = None,
     settings: Settings | None = None,
     muse_service: MuseIntegrationService | None = None,
+    lootpaglu_service: LootPagluIntegrationService | None = None,
 ) -> None:
-    """Execute atomic wallet purchase and deliver credentials (or Muse API redeem/boost) cleanly."""
+    """Execute atomic wallet purchase and deliver credentials (or Muse / LootPaglu API fulfillment) cleanly."""
     fsm_data = await state.get_data()
     if fsm_data.get("shop_prod_id") == callback_data.id:
         selected_qty = int(fsm_data.get("shop_qty", 1))
@@ -694,6 +712,118 @@ async def cb_purchase_product(
         return
 
     muse_spec = detect_muse_product_spec(product)
+    lp_spec = detect_lootpaglu_product_spec(product)
+
+    # LootPaglu API instant automated order (POST /api/v1/order with Idempotency-Key)
+    if lp_spec is not None:
+        if user.is_blocked:
+            await callback.answer("Account is blocked.", show_alert=True)
+            return
+        if not product.is_active:
+            await callback.answer("Product is currently unavailable.", show_alert=True)
+            return
+        if selected_qty > lp_spec.max_qty:
+            msg = (
+                f"حداکثر تعداد در هر سفارش {lp_spec.max_qty} عدد است."
+                if lang == "fa"
+                else f"Maximum {lp_spec.max_qty} per order."
+            )
+            await callback.answer(msg[:190], show_alert=True)
+            return
+        if product.manual_stock_count != -1 and product.manual_stock_count < selected_qty:
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_stock", lang, available=max(0, product.manual_stock_count)),
+                show_alert=True,
+            )
+            return
+        try:
+            unit_price = await shop_service.calculate_unit_price(product.id, selected_qty, currency)
+        except (ValidationError, NotFoundError) as exc:
+            await callback.answer(exc.message[:190], show_alert=True)
+            return
+        total_cost = unit_price * selected_qty
+        available_balance = user.balance_irt if currency == Currency.IRT else user.balance_usd
+        if available_balance < total_cost:
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_balance", lang),
+                show_alert=True,
+            )
+            return
+
+        active_lp = _resolve_lootpaglu_service(lootpaglu_service, shop_service, settings)
+        try:
+            outcome = await active_lp.fulfill_order(
+                shop_service=shop_service,
+                user=user,
+                product=product,
+                spec=lp_spec,
+                quantity=selected_qty,
+                currency=currency,
+                lang=lang,
+                bot=callback.bot,
+                settings=settings,
+            )
+        except InsufficientStockError as exc:
+            avail = exc.details.get("available", 0)
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_stock", lang, available=avail),
+                show_alert=True,
+            )
+            return
+        except InsufficientBalanceError:
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_balance", lang),
+                show_alert=True,
+            )
+            return
+        except (UserBlockedError, ValidationError, NotFoundError) as exc:
+            await callback.answer(exc.message[:190], show_alert=True)
+            return
+
+        await state.update_data(shop_prod_id=product.id, shop_qty=1)
+        code_rows = build_inbox_code_rows(
+            outcome.order.id,
+            outcome.delivered_items,
+            lang_code=lang,
+        )
+        post_kb = build_post_purchase_kb(
+            category_id=product.category_id,
+            order_history_text=await i18n.get_text("btn.order_history", lang),
+            back_text=await i18n.get_text("btn.back", lang),
+            main_menu_text=await i18n.get_text("btn.main_menu", lang),
+            extra_rows=code_rows,
+        )
+        total_str = format_currency_amount(
+            outcome.order.total_amount, outcome.order.currency, lang_code=lang
+        )
+        pretty_accounts = format_delivered_accounts_html(outcome.delivered_items, lang=lang)
+        if pretty_accounts:
+            if lang == "fa":
+                text = (
+                    f"✅ <b>خرید شما با موفقیت انجام شد!</b>\n\n"
+                    f"🧾 شماره سفارش: <code>{escape_html(outcome.order.order_number)}</code>\n"
+                    f"💰 مبلغ کل: <b>{escape_html(total_str)}</b>\n\n"
+                    f"{pretty_accounts}"
+                )
+            else:
+                text = (
+                    f"✅ <b>Purchase Successful!</b>\n\n"
+                    f"🧾 Order Number: <code>{escape_html(outcome.order.order_number)}</code>\n"
+                    f"💰 Total Paid: <b>{escape_html(total_str)}</b>\n\n"
+                    f"{pretty_accounts}"
+                )
+        else:
+            items_escaped = escape_html("\n\n".join(outcome.delivered_items))
+            text = await i18n.get_text(
+                "shop.order_completed_auto",
+                lang,
+                order_number=escape_html(outcome.order.order_number),
+                total=escape_html(total_str),
+                items=items_escaped,
+            )
+        await _safe_edit_or_send(callback, text, reply_markup=post_kb)
+        await callback.answer()
+        return
 
     # Muse Partner API instant account redemption (POST /v1/redeem — 1 call per account with unique idempotency_key)
     if muse_spec is not None and muse_spec.mode == "redeem":

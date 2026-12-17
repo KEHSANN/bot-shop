@@ -18,6 +18,12 @@ from app.core.constants import (
 )
 from app.core.exceptions import ValidationError
 from app.services.interfaces import CMSServiceProtocol
+from app.services.lootpaglu_service import (
+    DEFAULT_LOOTPAGLU_BASE_URL,
+    decrypt_lootpaglu_api_key,
+    encrypt_lootpaglu_api_key,
+    mask_lootpaglu_api_key,
+)
 from app.services.muse_service import (
     DEFAULT_MUSE_BASE_URL,
     decrypt_muse_api_key,
@@ -82,6 +88,9 @@ async def cms_overview(
         if sk == SettingKey.MUSE_API_KEY:
             resolved_key = decrypt_muse_api_key(val or "", app_cfg.ENCRYPTION_KEY) or (app_cfg.MUSE_API_KEY or "").strip()
             settings_map[sk.value] = mask_muse_api_key(resolved_key) if resolved_key else ""
+        elif sk == SettingKey.LOOTPAGLU_API_KEY:
+            resolved_lp = decrypt_lootpaglu_api_key(val or "", app_cfg.ENCRYPTION_KEY) or (app_cfg.LOOTPAGLU_API_KEY or "").strip()
+            settings_map[sk.value] = mask_lootpaglu_api_key(resolved_lp) if resolved_lp else ""
         else:
             settings_map[sk.value] = val if val is not None else ""
 
@@ -238,6 +247,25 @@ def _validate_setting_pair(key: str, value: str) -> tuple[str, str]:
         elif v:
             if any(ch.isspace() for ch in v) or len(v) < 8:
                 raise ValidationError("muse_api_key must be at least 8 non-space characters")
+    elif k == SettingKey.LOOTPAGLU_API_BASE_URL.value:
+        v = v.rstrip("/") or DEFAULT_LOOTPAGLU_BASE_URL
+        if len(v) > 300 or not v.lower().startswith(("https://", "http://")):
+            raise ValidationError("lootpaglu_api_base_url must start with https:// or http://")
+    elif k == SettingKey.LOOTPAGLU_API_KEY.value:
+        if v.lower() in {"clear", "none", "-"}:
+            v = ""
+        elif v:
+            if any(ch.isspace() for ch in v) or len(v) < 8:
+                raise ValidationError("lootpaglu_api_key must be at least 8 non-space characters")
+    elif k == SettingKey.LOOTPAGLU_DEFAULT_CURRENCY.value:
+        if v.lower() not in {"crypto", "inr"}:
+            raise ValidationError("lootpaglu_default_currency must be 'crypto' or 'inr'")
+        v = v.lower()
+    elif k == SettingKey.LOOTPAGLU_CHATGPT_SERVICE_ID.value:
+        if v.lower() in {"clear", "none", "-"}:
+            v = ""
+        elif v and (any(ch.isspace() for ch in v) or len(v) > 80):
+            raise ValidationError("lootpaglu_chatgpt_service_id must be <= 80 non-space characters")
     return k, v
 
 
@@ -257,6 +285,8 @@ async def update_app_settings_route(
         k, v = _validate_setting_pair(str(payload["key"]), str(payload["value"]))
         if k == SettingKey.MUSE_API_KEY.value and v:
             v = encrypt_muse_api_key(v, app_cfg.ENCRYPTION_KEY)
+        elif k == SettingKey.LOOTPAGLU_API_KEY.value and v:
+            v = encrypt_lootpaglu_api_key(v, app_cfg.ENCRYPTION_KEY)
         desc = str(payload.get("description") or "").strip() or None
         dto = await cms_service.set_setting(k, v, description=desc)
         updated_items.append(dto)
@@ -264,12 +294,14 @@ async def update_app_settings_route(
         for sk in SettingKey:
             if sk.value in payload and payload[sk.value] is not None:
                 raw_val = str(payload[sk.value])
-                # Do not overwrite stored Muse API key when the password input is left blank
-                if sk == SettingKey.MUSE_API_KEY and not raw_val.strip():
+                # Do not overwrite stored API keys when password inputs are left blank
+                if sk in {SettingKey.MUSE_API_KEY, SettingKey.LOOTPAGLU_API_KEY} and not raw_val.strip():
                     continue
                 k, v = _validate_setting_pair(sk.value, raw_val)
                 if k == SettingKey.MUSE_API_KEY.value and v:
                     v = encrypt_muse_api_key(v, app_cfg.ENCRYPTION_KEY)
+                elif k == SettingKey.LOOTPAGLU_API_KEY.value and v:
+                    v = encrypt_lootpaglu_api_key(v, app_cfg.ENCRYPTION_KEY)
                 dto = await cms_service.set_setting(k, v)
                 updated_items.append(dto)
 

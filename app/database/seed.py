@@ -131,6 +131,26 @@ async def seed_app_settings(session: AsyncSession) -> int:
             "",
             "MusePromote Partner API key (encrypted at rest)",
         ),
+        (
+            SettingKey.LOOTPAGLU_API_BASE_URL.value,
+            settings.LOOTPAGLU_API_BASE_URL or "https://lootpaglu.in",
+            "LootPaglu API base URL",
+        ),
+        (
+            SettingKey.LOOTPAGLU_API_KEY.value,
+            "",
+            "LootPaglu API key (encrypted at rest)",
+        ),
+        (
+            SettingKey.LOOTPAGLU_DEFAULT_CURRENCY.value,
+            settings.LOOTPAGLU_DEFAULT_CURRENCY or "crypto",
+            "LootPaglu wallet currency ('crypto' or 'inr')",
+        ),
+        (
+            SettingKey.LOOTPAGLU_CHATGPT_SERVICE_ID.value,
+            settings.LOOTPAGLU_CHATGPT_SERVICE_ID or "",
+            "LootPaglu service_id linked to ChatGPT API products",
+        ),
     ]
     existing = set((await session.execute(select(AppSetting.key))).scalars().all())
     inserted = 0

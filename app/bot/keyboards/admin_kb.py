@@ -1586,6 +1586,12 @@ def build_settings_kb(*, maintenance_on: bool = False, force_join_on: bool = Fal
             ],
             [
                 InlineKeyboardButton(
+                    text="🤖 LootPaglu API (ChatGPT)",
+                    callback_data=AdmCB(sec="set", act="lp").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="🔙 Back to CMS Menu",
                     callback_data=AdmCB(sec="cms", act="menu").pack(),
                 )
@@ -1636,6 +1642,116 @@ def build_muse_api_kb() -> InlineKeyboardMarkup:
             ],
         ]
     )
+
+
+def build_lootpaglu_api_kb(*, currency: str = "crypto") -> InlineKeyboardMarkup:
+    """Build LootPaglu API status, key setup, service picker, orders, and stats keyboard."""
+    cur_label = "💱 Currency: CRYPTO (Switch→INR)" if currency == "crypto" else "💱 Currency: INR (Switch→CRYPTO)"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔄 Refresh Balance & Status",
+                    callback_data=AdmCB(sec="set", act="lp").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔑 Set API Key",
+                    callback_data=AdmCB(sec="set", act="lp_key").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="🌐 Set Base URL",
+                    callback_data=AdmCB(sec="set", act="lp_url").pack(),
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📦 Browse Products & Pick ChatGPT ID",
+                    callback_data=AdmCB(sec="set", act="lp_prods").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="✏️ Set Service ID",
+                    callback_data=AdmCB(sec="set", act="lp_svc").pack(),
+                ),
+                InlineKeyboardButton(
+                    text=cur_label,
+                    callback_data=AdmCB(sec="set", act="lp_cur").pack(),
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📜 Recent Orders",
+                    callback_data=AdmCB(sec="set", act="lp_ords").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="🔍 Lookup Order ID",
+                    callback_data=AdmCB(sec="set", act="lp_find").pack(),
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📊 Account Stats",
+                    callback_data=AdmCB(sec="set", act="lp_stat").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔙 Back to Settings",
+                    callback_data=AdmCB(sec="set", act="list").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="🏠 Admin Home",
+                    callback_data=AdmCB(sec="home", act="view").pack(),
+                ),
+            ],
+        ]
+    )
+
+
+def build_lootpaglu_products_kb(
+    services: Sequence[Any],
+    *,
+    selected_service_id: str = "",
+) -> InlineKeyboardMarkup:
+    """Build 1-tap LootPaglu service selector keyboard for ChatGPT binding."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for idx, svc in enumerate(services[:25]):
+        sid = str(getattr(svc, "service_id", ""))
+        name = str(getattr(svc, "name", sid))
+        stock = int(getattr(svc, "available_stock", 0))
+        c_price = getattr(svc, "crypto_price", None)
+        u_price = getattr(svc, "upi_price", None)
+        mark = "✅ " if selected_service_id and sid == selected_service_id else ""
+        price_hint = f"${c_price}" if c_price is not None else (f"₹{u_price}" if u_price is not None else "")
+        label = f"{mark}{sid}: {name} (stk:{stock} {price_hint})".strip()[:60]
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=AdmCB(sec="set", act="lp_pick", id=idx).pack(),
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="✏️ Enter Service ID Manually",
+                callback_data=AdmCB(sec="set", act="lp_svc").pack(),
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="🔙 Back to LootPaglu API",
+                callback_data=AdmCB(sec="set", act="lp").pack(),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def build_broadcast_menu_kb() -> InlineKeyboardMarkup:
@@ -1773,6 +1889,9 @@ __all__ = [
     "build_exchange_rate_kb",
     "build_fiat_method_detail_kb",
     "build_fiat_methods_list_kb",
+    "build_lootpaglu_api_kb",
+    "build_lootpaglu_products_kb",
+    "build_muse_api_kb",
     "build_order_detail_kb",
     "build_orders_list_kb",
     "build_payment_detail_kb",
