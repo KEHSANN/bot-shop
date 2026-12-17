@@ -497,6 +497,10 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
         cb.bot.send_message = AsyncMock()
         cb.answer = AsyncMock()
         cb.message = MagicMock()
+        cb.message.photo = None
+        cb.message.document = None
+        cb.message.video = None
+        cb.message.animation = None
         cb.message.edit_text = AsyncMock()
         cb.message.answer = AsyncMock()
 
