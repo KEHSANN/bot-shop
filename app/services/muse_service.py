@@ -522,6 +522,55 @@ def format_redeem_credential_item(res: MuseRedeemResultDTO, *, index: int | None
     return "\n".join(parts)
 
 
+def format_delivered_accounts_html(
+    delivered_payloads: list[str] | tuple[str, ...],
+    *,
+    lang: str = "fa",
+) -> str | None:
+    """Format delivered account credentials cleanly with labeled Email / Password / Code Site lines.
+
+    Returns formatted Telegram HTML if at least one item parses as a structured account
+    (email + inbox_url/password/pin), or ``None`` for generic raw stock keys.
+    """
+    parsed_items = [parse_delivered_account_credential(p) for p in delivered_payloads if (p or "").strip()]
+    if not parsed_items:
+        return None
+    has_structured = any(
+        item.email and (item.inbox_url or item.password or item.pin)
+        for item in parsed_items
+    )
+    if not has_structured:
+        return None
+
+    is_fa = lang == "fa"
+    blocks: list[str] = []
+    multi = len(parsed_items) > 1
+    for idx, item in enumerate(parsed_items, start=1):
+        lines: list[str] = []
+        if multi:
+            lines.append(f"📦 <b>{'اکانت' if is_fa else 'Account'} #{idx}</b>")
+        if item.email:
+            lines.append(f"📧 <b>{'ایمیل شما' if is_fa else 'Your Email'}:</b>\n<code>{escape_html(item.email)}</code>")
+        if item.password:
+            lines.append(f"🔑 <b>{'رمز عبور' if is_fa else 'Password'}:</b>\n<code>{escape_html(item.password)}</code>")
+        if item.pin:
+            lines.append(f"🔢 <b>{'پین / کد اینباکس' if is_fa else 'Inbox PIN'}:</b>\n<code>{escape_html(item.pin)}</code>")
+        if item.inbox_url:
+            lines.append(
+                f"🌐 <b>{'سایت برای دریافت کد' if is_fa else 'Verification Code Site'}:</b>\n{escape_html(item.inbox_url)}"
+            )
+        # Preserve any extra info line (such as PIN inbox instructions)
+        extra_lines = [ln.strip() for ln in item.raw.splitlines()[1:] if ln.strip()]
+        for extra in extra_lines:
+            lines.append(escape_html(extra))
+        if not (item.email or item.inbox_url or item.password or item.pin):
+            lines.append(f"<code>{escape_html(item.raw)}</code>")
+        blocks.append("\n".join(lines))
+
+    sep = "\n\n━━━━━━━━━━━━━━\n\n"
+    return sep.join(blocks)
+
+
 def localize_muse_error(error_code: str, *, lang: str = "fa", fallback: str = "") -> str:
     """Return a customer-friendly localized message for Muse Partner API errors."""
     code = (error_code or "").strip().lower()

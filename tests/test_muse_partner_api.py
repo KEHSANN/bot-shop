@@ -37,6 +37,7 @@ from app.services.muse_service import (
     encrypt_muse_api_key,
     extract_verification_code_from_body,
     fetch_inbox_verification_code,
+    format_delivered_accounts_html,
     is_safe_public_inbox_url,
     mask_muse_api_key,
     parse_delivered_account_credential,
@@ -532,6 +533,14 @@ def test_inbox_credential_parser_ssrf_guard_and_otp_extraction() -> None:
         for btn in row:
             if btn.callback_data:
                 assert len(btn.callback_data.encode("utf-8")) <= 64
+
+    # Pretty delivery formatting for Persian & English + None for generic raw keys
+    pretty_fa = format_delivered_accounts_html([p2.raw], lang="fa")
+    assert pretty_fa is not None
+    assert "ایمیل شما" in pretty_fa
+    assert "سایت برای دریافت کد" in pretty_fa
+    assert f"<code>{p2.email}</code>" in pretty_fa
+    assert format_delivered_accounts_html(["RAW-KEY-12345"], lang="fa") is None
 
 
 async def test_fetch_inbox_verification_code_and_bot_handler_idor(monkeypatch: pytest.MonkeyPatch) -> None:

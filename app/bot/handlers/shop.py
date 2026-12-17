@@ -61,6 +61,7 @@ from app.services.muse_service import (
     detect_muse_product_spec,
     extract_muse_boost_id,
     fetch_inbox_verification_code,
+    format_delivered_accounts_html,
     parse_delivered_account_credential,
     validate_muse_invite_code,
 )
@@ -767,14 +768,31 @@ async def cb_purchase_product(
         total_str = format_currency_amount(
             outcome.order.total_amount, outcome.order.currency, lang_code=lang
         )
-        items_escaped = escape_html("\n\n".join(outcome.delivered_items))
-        text = await i18n.get_text(
-            "shop.order_completed_auto",
-            lang,
-            order_number=escape_html(outcome.order.order_number),
-            total=escape_html(total_str),
-            items=items_escaped,
-        )
+        pretty_accounts = format_delivered_accounts_html(outcome.delivered_items, lang=lang)
+        if pretty_accounts:
+            if lang == "fa":
+                text = (
+                    f"✅ <b>خرید شما با موفقیت انجام شد!</b>\n\n"
+                    f"🧾 شماره سفارش: <code>{escape_html(outcome.order.order_number)}</code>\n"
+                    f"💰 مبلغ کل: <b>{escape_html(total_str)}</b>\n\n"
+                    f"{pretty_accounts}"
+                )
+            else:
+                text = (
+                    f"✅ <b>Purchase Successful!</b>\n\n"
+                    f"🧾 Order Number: <code>{escape_html(outcome.order.order_number)}</code>\n"
+                    f"💰 Total Paid: <b>{escape_html(total_str)}</b>\n\n"
+                    f"{pretty_accounts}"
+                )
+        else:
+            items_escaped = escape_html("\n\n".join(outcome.delivered_items))
+            text = await i18n.get_text(
+                "shop.order_completed_auto",
+                lang,
+                order_number=escape_html(outcome.order.order_number),
+                total=escape_html(total_str),
+                items=items_escaped,
+            )
         if code_rows:
             if lang == "fa":
                 text += (
@@ -1295,7 +1313,11 @@ async def cb_order_detail(
 
     delivered = [item.decrypted_payload for item in order.items if item.decrypted_payload]
     if delivered:
-        lines.append(f"\n🔐 <b>Delivered:</b>\n<pre>{escape_html(chr(10).join(delivered))}</pre>")
+        pretty_accounts = format_delivered_accounts_html(delivered, lang=lang)
+        if pretty_accounts:
+            lines.append(f"\n{pretty_accounts}")
+        else:
+            lines.append(f"\n🔐 <b>Delivered:</b>\n<pre>{escape_html(chr(10).join(delivered))}</pre>")
 
     code_rows = build_inbox_code_rows(order.id, delivered, lang_code=lang)
     kb = build_order_detail_kb(

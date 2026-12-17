@@ -735,19 +735,58 @@
             const itemWrap = document.createElement("div");
             itemWrap.className = "rounded-xl bg-emerald-950/40 border border-emerald-500/35 p-3 space-y-2";
             const itemRow = document.createElement("div");
-            itemRow.className = "flex flex-wrap items-center justify-between gap-2";
-            const pre = document.createElement("pre");
-            pre.className = "text-xs font-mono text-emerald-200 whitespace-pre-wrap break-all ltr-num m-0 flex-1";
-            pre.textContent = item.decrypted_payload;
+            itemRow.className = "flex flex-wrap items-start justify-between gap-2";
+            const rawPayload = String(item.decrypted_payload || "").trim();
+            const firstLine = rawPayload.split("\n")[0].replace(/^#\d+\s+/, "").trim();
+            const segs = firstLine.includes("|") ? firstLine.split("|").map((s) => s.trim()).filter(Boolean) : [];
+            const emailPart = segs.find((s) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s));
+            const urlPart = segs.find((s) => /^https?:\/\//i.test(s));
+            const passPart = segs.length >= 3 ? segs.find((s) => s !== emailPart && s !== urlPart) : null;
+
+            let contentEl;
+            if (emailPart && urlPart) {
+              contentEl = document.createElement("div");
+              contentEl.className = "space-y-1.5 text-xs flex-1 min-w-[200px]";
+              const emLine = document.createElement("div");
+              emLine.innerHTML = `<span class="text-slate-300 font-bold">📧 ایمیل شما:</span> `;
+              const emCode = document.createElement("code");
+              emCode.className = "ltr-num font-mono text-emerald-200 select-all break-all";
+              emCode.textContent = emailPart;
+              emLine.appendChild(emCode);
+              contentEl.appendChild(emLine);
+              if (passPart) {
+                const pwLine = document.createElement("div");
+                pwLine.innerHTML = `<span class="text-slate-300 font-bold">🔑 رمز عبور:</span> `;
+                const pwCode = document.createElement("code");
+                pwCode.className = "ltr-num font-mono text-emerald-200 select-all break-all";
+                pwCode.textContent = passPart;
+                pwLine.appendChild(pwCode);
+                contentEl.appendChild(pwLine);
+              }
+              const siteLine = document.createElement("div");
+              siteLine.innerHTML = `<span class="text-slate-300 font-bold">🌐 سایت برای دریافت کد:</span> `;
+              const siteA = document.createElement("a");
+              siteA.href = urlPart;
+              siteA.target = "_blank";
+              siteA.rel = "noopener noreferrer";
+              siteA.className = "ltr-num font-mono text-sky-300 underline break-all";
+              siteA.textContent = urlPart;
+              siteLine.appendChild(siteA);
+              contentEl.appendChild(siteLine);
+            } else {
+              contentEl = document.createElement("pre");
+              contentEl.className = "text-xs font-mono text-emerald-200 whitespace-pre-wrap break-all ltr-num m-0 flex-1";
+              contentEl.textContent = rawPayload;
+            }
             const actions = document.createElement("div");
             actions.className = "flex items-center gap-1.5 shrink-0";
             const copyBtn = document.createElement("button");
             copyBtn.type = "button";
             copyBtn.className = "px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 text-[11px] font-bold";
-            copyBtn.textContent = `کپی #${toFaDigits(idx + 1)}`;
+            copyBtn.textContent = emailPart ? "کپی ایمیل" : `کپی #${toFaDigits(idx + 1)}`;
             copyBtn.addEventListener("click", () => {
-              navigator.clipboard?.writeText(item.decrypted_payload);
-              showToast("اطلاعات اکانت کپی شد", "success");
+              navigator.clipboard?.writeText(emailPart || rawPayload);
+              showToast(emailPart ? "ایمیل کپی شد" : "اطلاعات اکانت کپی شد", "success");
             });
             actions.appendChild(copyBtn);
 
@@ -800,7 +839,7 @@
               actions.appendChild(codeBtn);
             }
 
-            itemRow.append(pre, actions);
+            itemRow.append(contentEl, actions);
             itemWrap.append(itemRow, codeBox);
             credWrap.appendChild(itemWrap);
           });
