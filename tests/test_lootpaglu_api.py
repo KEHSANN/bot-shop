@@ -37,7 +37,13 @@ from app.services.lootpaglu_service import (
     decrypt_lootpaglu_api_key,
     detect_lootpaglu_product_spec,
     encrypt_lootpaglu_api_key,
+    format_chatgpt_2fa_delivery_guide_html,
     mask_lootpaglu_api_key,
+)
+from app.services.muse_service import (
+    format_delivered_accounts_html,
+    has_2fa_secret_credentials,
+    parse_delivered_account_credential,
 )
 from app.services.shop_service import ShopService
 from app.services.user_service import UserService
@@ -96,6 +102,27 @@ def test_lootpaglu_key_encryption_spec_detection_and_keyboards() -> None:
             if btn.callback_data:
                 assert len(btn.callback_data.encode("utf-8")) <= 64
 
+    # 2FA Secret Key parsing & formatting (Email | Password | Base32 2FA Secret)
+    sample_2fa = "demo@googlemail.com|Pass7979|N3FC7SEU726SZCNRSPZOACVBSX7MKIYB"
+    parsed = parse_delivered_account_credential(sample_2fa)
+    assert parsed.email == "demo@googlemail.com"
+    assert parsed.password == "Pass7979"
+    assert parsed.totp_secret == "N3FC7SEU726SZCNRSPZOACVBSX7MKIYB"
+    assert parsed.pin is None
+    assert has_2fa_secret_credentials([sample_2fa]) is True
+
+    fa_html = format_delivered_accounts_html([sample_2fa], lang="fa")
+    assert fa_html is not None
+    assert "کلید 2FA" in fa_html
+    assert "https://2fa.live/" in fa_html
+    assert "پین / کد اینباکس" not in fa_html
+
+    guide_fa = format_chatgpt_2fa_delivery_guide_html(lang="fa")
+    assert "https://chatgpt.com/" in guide_fa
+    assert "https://2fa.live/" in guide_fa
+    assert "Continue with Google" in guide_fa
+    assert "Log out of all devices" in guide_fa
+
 
 async def test_lootpaglu_client_all_endpoints_and_error_handling() -> None:
     seen_idem_keys: list[str] = []
@@ -125,7 +152,18 @@ async def test_lootpaglu_client_all_endpoints_and_error_handling() -> None:
                             "available_stock": 14,
                             "requires_shein_verification": False,
                             "prices": {"upiPrice": 350.0, "cryptoPrice": 4.0},
-                        }
+                        },
+                        {
+                            "service_id": "Paglu_22",
+                            "name": "ChatGPT Plus Pix (NW)",
+                            "available_stock": 62,
+                            "requires_shein_verification": False,
+                            "slots": [
+                                {"min": 1, "max": 9, "upiPrice": 110, "cryptoPrice": 1.1},
+                                {"min": 10, "max": 29, "upiPrice": 100, "cryptoPrice": 1.0},
+                                {"min": 30, "max": None, "upiPrice": 90, "cryptoPrice": 0.9},
+                            ],
+                        },
                     ],
                 },
             )
@@ -216,10 +254,16 @@ async def test_lootpaglu_client_all_endpoints_and_error_handling() -> None:
     assert me.wallet_crypto == Decimal("25.5")
 
     prods = await client.list_products()
-    assert len(prods) == 1
+    assert len(prods) == 2
     assert prods[0].service_id == "Paglu_9"
     assert prods[0].available_stock == 14
     assert prods[0].crypto_price == Decimal("4.0")
+    assert prods[1].service_id == "Paglu_22"
+    assert prods[1].crypto_price == Decimal("1.1")
+    assert prods[1].upi_price == Decimal("110")
+    assert prods[1].resolve_unit_price(1, "crypto") == Decimal("1.1")
+    assert prods[1].resolve_unit_price(15, "crypto") == Decimal("1.0")
+    assert prods[1].resolve_unit_price(30, "crypto") == Decimal("0.9")
 
     order_res = await client.place_order(
         service_id="Paglu_9",
@@ -352,7 +396,10 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
                         "total_cost": 10.0,
                         "amountDeducted": 10.0,
                         "new_balance": 40.0,
-                        "products": ["chatgpt_a@demo.net:PassA1", "chatgpt_b@demo.net:PassB2"],
+                        "products": [
+                            "chatgpt_a@demo.net|PassA1|N3FC7SEU726SZCNRSPZOACVBSX7MKIYB",
+                            "chatgpt_b@demo.net|PassB2|JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+                        ],
                     },
                 )
             return httpx.Response(404, json={"error": "not found"})
@@ -380,14 +427,17 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
             lang="fa",
         )
         assert outcome.order.status == OrderStatus.COMPLETED
-        assert outcome.delivered_items == ["chatgpt_a@demo.net:PassA1", "chatgpt_b@demo.net:PassB2"]
+        assert outcome.delivered_items == [
+            "chatgpt_a@demo.net|PassA1|N3FC7SEU726SZCNRSPZOACVBSX7MKIYB",
+            "chatgpt_b@demo.net|PassB2|JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        ]
         assert "lp_order_id=api_ok_777" in (outcome.order.fulfillment_note or "")
         assert outcome.new_balance == Decimal("100.00")
 
         stored_order = await shop_svc.get_order_detail(outcome.order.id, decrypt_items=True)
         assert [i.decrypted_payload for i in stored_order.items] == [
-            "chatgpt_a@demo.net:PassA1",
-            "chatgpt_b@demo.net:PassB2",
+            "chatgpt_a@demo.net|PassA1|N3FC7SEU726SZCNRSPZOACVBSX7MKIYB",
+            "chatgpt_b@demo.net|PassB2|JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
         ]
 
         # 2) Pre-check insufficient balance aborts BEFORE charging customer wallet
@@ -517,7 +567,15 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
         )
         cb.message.edit_text.assert_awaited_once()
         rendered_text = cb.message.edit_text.call_args.kwargs["text"]
-        assert "chatgpt_a@demo.net:PassA1" in rendered_text
+        rendered_kb = cb.message.edit_text.call_args.kwargs["reply_markup"]
+        urls = [btn.url for row in rendered_kb.inline_keyboard for btn in row if getattr(btn, "url", None)]
+        assert "chatgpt_a@demo.net" in rendered_text
+        assert "N3FC7SEU726SZCNRSPZOACVBSX7MKIYB" in rendered_text
+        assert "کلید 2FA" in rendered_text
+        assert "https://2fa.live/" in rendered_text
+        assert "Continue with Google" in rendered_text
+        assert "https://2fa.live/" in urls
+        assert "https://chatgpt.com/" in urls
         assert (await user_svc.get_by_id(user.id)).balance_usd == Decimal("50.00")
     finally:
         async with db_session_factory() as s:

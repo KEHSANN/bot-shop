@@ -41,6 +41,7 @@ _LABELED_OTP_RE = re.compile(
 _SIX_DIGIT_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 _GENERIC_OTP_RE = re.compile(r"(?<!\d)(\d{4,8})(?!\d)")
 _DIRECT_SHORT_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,8}$")
+_TOTP_SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}=*$")
 
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _ACTIVE_CODE_WATCHERS: dict[tuple[int, int], asyncio.Task[Any]] = {}
@@ -56,13 +57,14 @@ CODE_WATCH_MAX_CONCURRENT = 40
 
 @dataclass(frozen=True, slots=True)
 class ParsedAccountCredential:
-    """Structured components extracted from a delivered Muse account payload."""
+    """Structured components extracted from a delivered account payload."""
 
     email: str | None
     password: str | None
     inbox_url: str | None
     pin: str | None
     raw: str
+    totp_secret: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,13 +149,20 @@ def parse_delivered_account_credential(payload: str) -> ParsedAccountCredential:
 
     password: str | None = None
     pin: str | None = None
+    totp_secret: str | None = None
     if remaining:
         if inbox_url is not None:
             password = remaining[0]
         else:
-            pin = remaining[-1]
-            if len(remaining) >= 2:
-                password = remaining[0]
+            last_candidate = remaining[-1].replace(" ", "").upper()
+            if _TOTP_SECRET_RE.fullmatch(last_candidate):
+                totp_secret = last_candidate
+                if len(remaining) >= 2:
+                    password = remaining[0]
+            else:
+                pin = remaining[-1]
+                if len(remaining) >= 2:
+                    password = remaining[0]
 
     return ParsedAccountCredential(
         email=email,
@@ -161,6 +170,16 @@ def parse_delivered_account_credential(payload: str) -> ParsedAccountCredential:
         inbox_url=inbox_url,
         pin=pin,
         raw=raw,
+        totp_secret=totp_secret,
+    )
+
+
+def has_2fa_secret_credentials(delivered_payloads: list[str] | tuple[str, ...]) -> bool:
+    """Return True if any delivered item contains a Base32 TOTP 2FA secret key."""
+    return any(
+        parse_delivered_account_credential(p).totp_secret is not None
+        for p in delivered_payloads
+        if (p or "").strip()
     )
 
 
@@ -544,7 +563,7 @@ def format_delivered_accounts_html(
     if not parsed_items:
         return None
     has_structured = any(
-        item.email and (item.inbox_url or item.password or item.pin)
+        item.email and (item.inbox_url or item.password or item.pin or item.totp_secret)
         for item in parsed_items
     )
     if not has_structured:
@@ -561,6 +580,14 @@ def format_delivered_accounts_html(
             lines.append(f"📧 <b>{'ایمیل شما' if is_fa else 'Your Email'}:</b>\n<code>{escape_html(item.email)}</code>")
         if item.password:
             lines.append(f"🔑 <b>{'رمز عبور' if is_fa else 'Password'}:</b>\n<code>{escape_html(item.password)}</code>")
+        if item.totp_secret:
+            lines.append(
+                f"🔐 <b>{'کلید 2FA (Secret Key)' if is_fa else '2FA Secret Key'}:</b>\n"
+                f"<code>{escape_html(item.totp_secret)}</code>"
+            )
+            lines.append(
+                f"🌐 <b>{'سایت دریافت کد 2FA' if is_fa else '2FA Code Generator'}:</b>\nhttps://2fa.live/"
+            )
         if item.pin:
             lines.append(f"🔢 <b>{'پین / کد اینباکس' if is_fa else 'Inbox PIN'}:</b>\n<code>{escape_html(item.pin)}</code>")
         if item.inbox_url:
@@ -571,7 +598,7 @@ def format_delivered_accounts_html(
         extra_lines = [ln.strip() for ln in item.raw.splitlines()[1:] if ln.strip()]
         for extra in extra_lines:
             lines.append(escape_html(extra))
-        if not (item.email or item.inbox_url or item.password or item.pin):
+        if not (item.email or item.inbox_url or item.password or item.pin or item.totp_secret):
             lines.append(f"<code>{escape_html(item.raw)}</code>")
         blocks.append("\n".join(lines))
 

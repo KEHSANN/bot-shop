@@ -90,6 +90,15 @@ class LootPagluProfileDTO(BaseModel):
     total_spent: Decimal = Decimal("0")
 
 
+class LootPagluPriceSlotDTO(BaseModel):
+    """Quantity-based price tier returned by LootPaglu in ``slots``."""
+
+    min_qty: int = 1
+    max_qty: int | None = None
+    upi_price: Decimal | None = None
+    crypto_price: Decimal | None = None
+
+
 class LootPagluServiceDTO(BaseModel):
     """Single service entry from GET /api/v1/products."""
 
@@ -99,6 +108,58 @@ class LootPagluServiceDTO(BaseModel):
     requires_shein_verification: bool = False
     upi_price: Decimal | None = None
     crypto_price: Decimal | None = None
+    slots: list[LootPagluPriceSlotDTO] = Field(default_factory=list)
+
+    def resolve_unit_price(self, quantity: int, currency: Literal["crypto", "inr"]) -> Decimal | None:
+        """Resolve effective per-unit upstream price for a quantity using ``slots`` or flat ``prices``."""
+        qty = max(1, int(quantity))
+        for slot in self.slots:
+            if qty >= slot.min_qty and (slot.max_qty is None or qty <= slot.max_qty):
+                val = slot.upi_price if currency == "inr" else slot.crypto_price
+                if val is not None:
+                    return val
+        if self.slots:
+            val = self.slots[0].upi_price if currency == "inr" else self.slots[0].crypto_price
+            if val is not None:
+                return val
+        return self.upi_price if currency == "inr" else self.crypto_price
+
+
+def format_chatgpt_2fa_delivery_guide_html(*, lang: str = "fa") -> str:
+    """Return the complete step-by-step ChatGPT Plus Pix (NW) login & 2fa.live guide in HTML."""
+    if lang == "fa":
+        return (
+            "📌 <b>راهنمای مرحله‌به‌مرحله ورود به اکانت ChatGPT Plus:</b>\n"
+            "۱. وارد سایت https://chatgpt.com/ (یا اپلیکیشن رسمی ChatGPT) شوید و روی <b>Log in</b> بزنید.\n"
+            "۲. <b>ایمیل بالا را به‌صورت دستی</b> تایپ کرده و <b>Continue</b> را بزنید.\n"
+            "   ⚠️ <b>اصلاً روی «Continue with Google» کلیک نکنید!</b> همیشه فقط با ایمیل و رمز عبور وارد شوید.\n"
+            "۳. اگر OpenAI به‌جای رمز عبور پیشنهاد ارسال کد به ایمیل داد، روی <b>«Continue with password»</b> (یا Use password / Try another way) بزنید.\n"
+            "۴. <b>رمز عبور بالا</b> را وارد کنید.\n"
+            "۵. در مرحله کد ۶ رقمی <b>2FA / Authenticator</b>:\n"
+            "   • وارد سایت https://2fa.live/ شوید، <b>کلید 2FA بالا</b> را در کادر وارد کرده و <b>Submit</b> را بزنید؛ کد ۶ رقمی (هر ۳۰ ثانیه تغییر می‌کند) نمایش داده می‌شود؛ آن را در ChatGPT وارد کنید.\n"
+            "   • پیشنهاد می‌شود کلید 2FA را در Google Authenticator / 2FAS / Bitwarden ذخیره کنید.\n\n"
+            "⚠️ <b>قوانین و نکات مهم (ChatGPT Plus Pix — NW):</b>\n"
+            "• <b>بدون گارانتی (Strictly NW):</b> اکانت اختصاصی (Private / Non-SMS) بدون دسترسی به ایمیل اصلی است و پس از تحویل امکان تعویض یا عودت وجه ندارد.\n"
+            "• <b>تنظیمات را تغییر ندهید:</b> به هیچ وجه ایمیل، رمز عبور یا 2FA را تغییر ندهید/غیرفعال نکنید (باعث قفل شدن اکانت یا درخواست تأیید ایمیل می‌شود).\n"
+            "• <b>خروج از سایر دستگاه‌ها:</b> بلافاصله پس از ورود، گزینه <b>Log out of all devices</b> را بزنید و فقط روی <b>یک دستگاه</b> استفاده کنید.\n"
+            "• از چت‌ها و فایل‌های مهم خود همیشه بکاپ بگیرید."
+        )
+    return (
+        "📌 <b>How to Log In (Step-by-Step — ChatGPT Plus):</b>\n"
+        "1. Go to https://chatgpt.com/ (or official ChatGPT app) &amp; click <b>Log in</b>.\n"
+        "2. Type your delivered <b>Email</b> manually &amp; click <b>Continue</b>.\n"
+        "   ⚠️ <b>Do NOT click «Continue with Google»</b> — always use standard email + password login.\n"
+        "3. If OpenAI offers an email one-time code instead of a password, click <b>«Continue with password»</b> (or Use password / Try another way).\n"
+        "4. Enter your delivered <b>Password</b>.\n"
+        "5. When asked for the 6-digit <b>2FA / Authenticator</b> code:\n"
+        "   • Open https://2fa.live/, paste your <b>2FA Secret Key</b> above, click <b>Submit</b> &amp; enter the 6-digit code (changes every 30s).\n"
+        "   • Save the 2FA Secret Key in Google Authenticator / 2FAS / Bitwarden for future logins.\n\n"
+        "⚠️ <b>Important Rules &amp; No Warranty (NW) Policy:</b>\n"
+        "• <b>Strictly NO WARRANTY (NW):</b> 100% Private (Non-SMS), original webmail not included; no replacement or refund after delivery.\n"
+        "• <b>Do NOT Change Settings:</b> Never change email, password, or disable 2FA (can lock the account or trigger email verification).\n"
+        "• <b>Single Device Only:</b> Immediately click <b>Log out of all devices</b> after login and use on one device only.\n"
+        "• Always back up important chats and files externally."
+    )
 
 
 class LootPagluOrderResultDTO(BaseModel):
@@ -490,16 +551,35 @@ class LootPagluClient:
             if not sid:
                 continue
             prices = item.get("prices") if isinstance(item.get("prices"), dict) else {}
+            parsed_slots: list[LootPagluPriceSlotDTO] = []
+            raw_slots = item.get("slots")
+            if isinstance(raw_slots, list):
+                for s_item in raw_slots:
+                    if not isinstance(s_item, dict):
+                        continue
+                    parsed_slots.append(
+                        LootPagluPriceSlotDTO(
+                            min_qty=int(s_item.get("min") or 1),
+                            max_qty=(int(s_item["max"]) if s_item.get("max") is not None else None),
+                            upi_price=_to_optional_decimal(s_item.get("upiPrice")),
+                            crypto_price=_to_optional_decimal(s_item.get("cryptoPrice")),
+                        )
+                    )
+            upi_price = _to_optional_decimal(prices.get("upiPrice") if prices else item.get("upiPrice"))
+            crypto_price = _to_optional_decimal(prices.get("cryptoPrice") if prices else item.get("cryptoPrice"))
+            if upi_price is None and parsed_slots:
+                upi_price = parsed_slots[0].upi_price
+            if crypto_price is None and parsed_slots:
+                crypto_price = parsed_slots[0].crypto_price
             result.append(
                 LootPagluServiceDTO(
                     service_id=sid,
                     name=str(item.get("name") or sid).strip(),
                     available_stock=int(item.get("available_stock") or 0),
                     requires_shein_verification=bool(item.get("requires_shein_verification", False)),
-                    upi_price=_to_optional_decimal(prices.get("upiPrice") if prices else item.get("upiPrice")),
-                    crypto_price=_to_optional_decimal(
-                        prices.get("cryptoPrice") if prices else item.get("cryptoPrice")
-                    ),
+                    upi_price=upi_price,
+                    crypto_price=crypto_price,
+                    slots=parsed_slots,
                 )
             )
         return result
@@ -828,9 +908,7 @@ class LootPagluIntegrationService:
             )
             raise ValidationError(localize_lootpaglu_error(exc.error_code, lang=lang)) from exc
 
-        unit_upstream_price = (
-            matched_service.upi_price if upstream_currency == "inr" else matched_service.crypto_price
-        )
+        unit_upstream_price = matched_service.resolve_unit_price(quantity, upstream_currency)
         available_upstream_bal = profile.wallet_inr if upstream_currency == "inr" else profile.wallet_crypto
         if unit_upstream_price is not None and unit_upstream_price > 0:
             required_upstream = unit_upstream_price * Decimal(quantity)

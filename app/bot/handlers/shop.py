@@ -60,6 +60,7 @@ from app.services.interfaces import CMSServiceProtocol, ShopServiceProtocol
 from app.services.lootpaglu_service import (
     LootPagluIntegrationService,
     detect_lootpaglu_product_spec,
+    format_chatgpt_2fa_delivery_guide_html,
 )
 from app.services.muse_service import (
     CODE_WATCH_COOLDOWN_SECONDS,
@@ -75,6 +76,7 @@ from app.services.muse_service import (
     extract_muse_boost_id,
     fetch_inbox_verification_code,
     format_delivered_accounts_html,
+    has_2fa_secret_credentials,
     parse_delivered_account_credential,
     validate_muse_invite_code,
 )
@@ -630,6 +632,21 @@ def _resolve_lootpaglu_service(
     return LootPagluIntegrationService(session_factory=session_factory, settings=settings)
 
 
+def _build_chatgpt_2fa_rows(lang: str) -> list[list[InlineKeyboardButton]]:
+    return [
+        [
+            InlineKeyboardButton(
+                text="🔐 سایت کد 2FA (2fa.live)" if lang == "fa" else "🔐 Open 2fa.live",
+                url="https://2fa.live/",
+            ),
+            InlineKeyboardButton(
+                text="🌐 ورود به ChatGPT" if lang == "fa" else "🌐 Open ChatGPT",
+                url="https://chatgpt.com/",
+            ),
+        ]
+    ]
+
+
 def _format_muse_boost_queued_text(
     *,
     order: OrderDTO,
@@ -786,12 +803,16 @@ async def cb_purchase_product(
             outcome.delivered_items,
             lang_code=lang,
         )
+        is_2fa_delivery = has_2fa_secret_credentials(outcome.delivered_items)
+        extra_rows = list(code_rows)
+        if is_2fa_delivery:
+            extra_rows.extend(_build_chatgpt_2fa_rows(lang))
         post_kb = build_post_purchase_kb(
             category_id=product.category_id,
             order_history_text=await i18n.get_text("btn.order_history", lang),
             back_text=await i18n.get_text("btn.back", lang),
             main_menu_text=await i18n.get_text("btn.main_menu", lang),
-            extra_rows=code_rows,
+            extra_rows=extra_rows,
         )
         total_str = format_currency_amount(
             outcome.order.total_amount, outcome.order.currency, lang_code=lang
@@ -821,7 +842,25 @@ async def cb_purchase_product(
                 total=escape_html(total_str),
                 items=items_escaped,
             )
+
+        follow_up_guide: str | None = None
+        if is_2fa_delivery:
+            guide_html = format_chatgpt_2fa_delivery_guide_html(lang=lang)
+            if len(text) + len(guide_html) + 2 <= 4000:
+                text = f"{text}\n\n{guide_html}"
+            else:
+                follow_up_guide = guide_html
+
         await _safe_edit_or_send(callback, text, reply_markup=post_kb)
+        if follow_up_guide and callback.message is not None:
+            try:
+                await callback.message.answer(
+                    follow_up_guide,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+            except Exception:
+                pass
         await callback.answer()
         return
 
@@ -1461,6 +1500,8 @@ async def cb_order_detail(
             lines.append(f"\n🔐 <b>Delivered:</b>\n<pre>{escape_html(chr(10).join(delivered))}</pre>")
 
     code_rows = build_inbox_code_rows(order.id, delivered, lang_code=lang)
+    is_2fa_delivery = has_2fa_secret_credentials(delivered)
+    extra_rows = list(code_rows)
     if code_rows:
         if lang == "fa":
             lines.append(
@@ -1475,12 +1516,31 @@ async def cb_order_detail(
                 "1. Open https://muse.ai/ and enter the email above.\n"
                 "2. Then tap <b>⏱ Auto Get Code (50s)</b> right here in the bot."
             )
+    follow_up_guide: str | None = None
+    if is_2fa_delivery:
+        extra_rows.extend(_build_chatgpt_2fa_rows(lang))
+        guide_html = format_chatgpt_2fa_delivery_guide_html(lang=lang)
+        current_text = "\n".join(lines)
+        if len(current_text) + len(guide_html) + 2 <= 4000:
+            lines.append(f"\n{guide_html}")
+        else:
+            follow_up_guide = guide_html
+
     kb = build_order_detail_kb(
         back_text=await i18n.get_text("btn.back", lang),
         main_menu_text=await i18n.get_text("btn.main_menu", lang),
-        extra_rows=code_rows,
+        extra_rows=extra_rows,
     )
     await _safe_edit_or_send(callback, "\n".join(lines), reply_markup=kb)
+    if follow_up_guide and callback.message is not None:
+        try:
+            await callback.message.answer(
+                follow_up_guide,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception:
+            pass
     await callback.answer()
 
 
