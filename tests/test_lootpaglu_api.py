@@ -274,17 +274,16 @@ async def test_lootpaglu_client_all_endpoints_and_error_handling() -> None:
     assert e_stk.value.error_code == "out_of_stock"
 
 
-@pytest.mark.asyncio
 async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
-    session_factory: Any,
-    settings: Any,
+    db_session_factory: Any,
+    app_settings: Any,
 ) -> None:
     suffix = secrets.token_hex(4)
-    user_svc = UserService(session_factory)
-    shop_svc = ShopService(session_factory, settings=settings)
+    user_svc = UserService(db_session_factory, settings=app_settings)
+    shop_svc = ShopService(db_session_factory, encryption_key=generate_fernet_key())
 
     tg_id = 910000000 + int(suffix, 16) % 1000000
-    user = await user_svc.get_or_create_user(
+    user = await user_svc.upsert_telegram_user(
         UserCreateOrUpdateDTO(telegram_id=tg_id, username=f"lp_{suffix}", first_name="LP", language_code="fa")
     )
     await user_svc.adjust_balance(
@@ -292,7 +291,8 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
             user_id=user.id,
             currency=Currency.USD,
             amount=Decimal("200.00"),
-            description="Test USD topup",
+            admin_id=1,
+            note="Test USD topup",
         )
     )
     cat = await shop_svc.create_category(
@@ -358,8 +358,8 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
             return httpx.Response(404, json={"error": "not found"})
 
         lp_svc = LootPagluIntegrationService(
-            session_factory=session_factory,
-            settings=settings,
+            session_factory=db_session_factory,
+            settings=app_settings,
             client_override=LootPagluClient(
                 api_key="LootPaglu_live_key",
                 transport=httpx.MockTransport(_ok_handler),
@@ -413,8 +413,8 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
             )
 
         lp_low = LootPagluIntegrationService(
-            session_factory=session_factory,
-            settings=settings,
+            session_factory=db_session_factory,
+            settings=app_settings,
             client_override=LootPagluClient(
                 api_key="LootPaglu_live_key",
                 transport=httpx.MockTransport(_low_bal_handler),
@@ -460,8 +460,8 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
             return httpx.Response(400, json={"error": "Out of stock! Only 0 available"})
 
         lp_fail = LootPagluIntegrationService(
-            session_factory=session_factory,
-            settings=settings,
+            session_factory=db_session_factory,
+            settings=app_settings,
             client_override=LootPagluClient(
                 api_key="LootPaglu_live_key",
                 transport=httpx.MockTransport(_fail_order_handler),
@@ -508,7 +508,7 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
             "fa",
             _FakeI18n(),  # type: ignore[arg-type]
             shop_svc,
-            settings=settings,
+            settings=app_settings,
             lootpaglu_service=lp_svc,
         )
         cb.message.edit_text.assert_awaited_once()
@@ -516,7 +516,7 @@ async def test_lootpaglu_fulfillment_happy_path_precheck_and_auto_refund(
         assert "chatgpt_a@demo.net:PassA1" in rendered_text
         assert (await user_svc.get_by_id(user.id)).balance_usd == Decimal("50.00")
     finally:
-        async with session_factory() as s:
+        async with db_session_factory() as s:
             await s.execute(delete(OrderItem).where(OrderItem.order_id.in_(select_order_ids_stmt(user.id))))
             await s.execute(delete(Order).where(Order.user_id == user.id))
             await s.execute(delete(WalletLedger).where(WalletLedger.user_id == user.id))

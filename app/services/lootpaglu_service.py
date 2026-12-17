@@ -73,8 +73,10 @@ class LootPagluAPIError(ShopBotError):
         *,
         status_code: int = 0,
         error_code: str = "upstream_error",
+        details: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(message, status_code=status_code or 502)
+        super().__init__(message, code=error_code, details=details)
+        self.status_code = status_code
         self.upstream_status = status_code
         self.error_code = error_code
 
