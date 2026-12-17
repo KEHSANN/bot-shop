@@ -217,6 +217,11 @@ async def test_per_product_order_filtering_db_and_telegram_contextual_back(
             cb.message.answer = AsyncMock()
             return cb
 
+        def _extract_edit(cb_mock: MagicMock) -> tuple[str, Any]:
+            ca = cb_mock.message.edit_text.call_args
+            txt = ca.kwargs["text"] if "text" in ca.kwargs else ca.args[0]
+            return txt, ca.kwargs.get("reply_markup")
+
         # Filter orders to Gemini product
         cb_list = _make_cb()
         await cb_orders_list(
@@ -226,8 +231,7 @@ async def test_per_product_order_filtering_db_and_telegram_contextual_back(
             shop_service=shop_svc,
         )
         cb_list.message.edit_text.assert_awaited_once()
-        gem_text = cb_list.message.edit_text.call_args.kwargs["text"]
-        gem_kb = cb_list.message.edit_text.call_args.kwargs["reply_markup"]
+        gem_text, gem_kb = _extract_edit(cb_list)
         gem_btn_cbs = [btn.callback_data for row in gem_kb.inline_keyboard for btn in row if btn.callback_data]
         assert f"جمینای {suffix}" in gem_text
         assert AdmCB(sec="ord", act="view", id=o_gem_1.id).pack() in gem_btn_cbs
@@ -241,13 +245,12 @@ async def test_per_product_order_filtering_db_and_telegram_contextual_back(
             fsm,
             shop_service=shop_svc,
         )
-        view_text = cb_view.message.edit_text.call_args.kwargs["text"]
+        view_text, _ = _extract_edit(cb_view)
         assert f"جمینای {suffix}" in view_text
 
         cb_back = _make_cb()
         await cb_admin_nav_back(cb_back, fsm, shop_service=shop_svc)
-        back_text = cb_back.message.edit_text.call_args.kwargs["text"]
-        back_kb = cb_back.message.edit_text.call_args.kwargs["reply_markup"]
+        back_text, back_kb = _extract_edit(cb_back)
         back_cbs = [btn.callback_data for row in back_kb.inline_keyboard for btn in row if btn.callback_data]
         assert f"جمینای {suffix}" in back_text
         assert AdmCB(sec="ord", act="view", id=o_gem_1.id).pack() in back_cbs
