@@ -285,7 +285,7 @@ def build_inbox_code_rows(
     *,
     lang_code: str = DEFAULT_LANGUAGE,
 ) -> list[list[InlineKeyboardButton]]:
-    """Build inline Get Code / Auto-Watch buttons for delivered accounts with an inbox URL."""
+    """Build inline Auto Get Code (50s) button(s) for delivered accounts with an inbox URL."""
     from app.services.muse_service import parse_delivered_account_credential
 
     matched: list[tuple[int, str | None, str]] = []
@@ -304,13 +304,9 @@ def build_inbox_code_rows(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="📩 دریافت کد تأیید" if is_fa else "📩 Get Verification Code",
-                    callback_data=OrderCB(id=order_id, action=f"code_{idx}").pack(),
-                ),
-                InlineKeyboardButton(
-                    text="⏱ ارسال خودکار کد (۶۰ث)" if is_fa else "⏱ Auto-Watch (60s)",
+                    text="⏱ دریافت کد خودکار (۵۰ث)" if is_fa else "⏱ Auto Get Code (50s)",
                     callback_data=OrderCB(id=order_id, action=f"watch_{idx}").pack(),
-                ),
+                )
             ]
         )
         rows.append(
@@ -324,17 +320,17 @@ def build_inbox_code_rows(
         return rows
 
     for idx, email, _url in matched:
-        short_email = (email.split("@", 1)[0][:10] + "…") if email and "@" in email else f"#{idx + 1}"
+        short_email = (email.split("@", 1)[0][:12] + "…") if email and "@" in email else f"#{idx + 1}"
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=(f"📩 کد #{idx + 1} ({short_email})" if is_fa else f"📩 Code #{idx + 1} ({short_email})")[:32],
-                    callback_data=OrderCB(id=order_id, action=f"code_{idx}").pack(),
-                ),
-                InlineKeyboardButton(
-                    text=(f"⏱ خودکار #{idx + 1}" if is_fa else f"⏱ Watch #{idx + 1}"),
+                    text=(
+                        f"⏱ دریافت کد خودکار #{idx + 1} ({short_email})"
+                        if is_fa
+                        else f"⏱ Auto Get Code #{idx + 1} ({short_email})"
+                    )[:50],
                     callback_data=OrderCB(id=order_id, action=f"watch_{idx}").pack(),
-                ),
+                )
             ]
         )
     return rows
@@ -348,18 +344,14 @@ def build_code_check_kb(
     lang_code: str = DEFAULT_LANGUAGE,
     back_text: str = "🔙 Back",
 ) -> InlineKeyboardMarkup:
-    """Build Refresh Code / Auto-Watch / Open Site / Back to Order keyboard."""
+    """Build Auto Get Code (50s) / Open Site / Back to Order keyboard."""
     is_fa = lang_code == "fa"
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
-                text="🔄 بررسی مجدد کد" if is_fa else "🔄 Refresh Code",
-                callback_data=OrderCB(id=order_id, action=f"code_{item_idx}").pack(),
-            ),
-            InlineKeyboardButton(
-                text="⏱ ارسال خودکار کد (۶۰ث)" if is_fa else "⏱ Auto-Watch (60s)",
+                text="⏱ دریافت کد خودکار (۵۰ث)" if is_fa else "⏱ Auto Get Code (50s)",
                 callback_data=OrderCB(id=order_id, action=f"watch_{item_idx}").pack(),
-            ),
+            )
         ]
     ]
     if inbox_url:

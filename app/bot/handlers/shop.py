@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 import asyncio
+import math
 import re
+import time
 from urllib.parse import urlparse
 
 from aiogram import F, Router
@@ -56,8 +58,15 @@ from app.locales.i18n import TranslationService
 from app.services.dtos import OrderDTO, ProductDetailDTO, PurchaseRequestDTO, UserDTO
 from app.services.interfaces import CMSServiceProtocol, ShopServiceProtocol
 from app.services.muse_service import (
+    CODE_WATCH_COOLDOWN_SECONDS,
+    CODE_WATCH_DURATION_SECONDS,
+    CODE_WATCH_MAX_CONCURRENT,
+    CODE_WATCH_MAX_STEPS,
+    CODE_WATCH_POLL_INTERVAL_SECONDS,
     MuseIntegrationService,
     _ACTIVE_CODE_WATCHERS,
+    _ACTIVE_USER_WATCHERS,
+    _CODE_WATCH_USER_COOLDOWNS,
     detect_muse_product_spec,
     extract_muse_boost_id,
     fetch_inbox_verification_code,
@@ -796,15 +805,17 @@ async def cb_purchase_product(
         if code_rows:
             if lang == "fa":
                 text += (
-                    "\n\n📩 <b>دریافت کد تأیید در همین ربات:</b>\n"
-                    "ابتدا ایمیل را در https://muse.ai/ وارد کنید؛ سپس دکمه <b>«📩 دریافت کد تأیید»</b> "
-                    "یا <b>«⏱ ارسال خودکار کد (۶۰ث)»</b> را بزنید تا کد مستقیم همینجا ارسال شود!"
+                    "\n\n📌 <b>راهنمای دریافت کد ورود:</b>\n"
+                    "۱. اول وارد سایت https://muse.ai/ شوید.\n"
+                    "۲. ایمیل بالا را در سایت وارد کنید تا درخواست کد تأیید ارسال شود.\n"
+                    "۳. سپس دکمه <b>«⏱ دریافت کد خودکار (۵۰ث)»</b> را از طریق همین ربات بزنید تا کد به‌صورت خودکار برایتان ارسال شود!"
                 )
             else:
                 text += (
-                    "\n\n📩 <b>Get your verification code right here:</b>\n"
-                    "Enter the email on https://muse.ai/ first, then tap <b>📩 Get Verification Code</b> "
-                    "or <b>⏱ Auto-Watch (60s)</b> to receive the code directly in Telegram!"
+                    "\n\n📌 <b>How to get your login code:</b>\n"
+                    "1. First open https://muse.ai/\n"
+                    "2. Enter the email above so Muse sends a verification code.\n"
+                    "3. Then tap <b>⏱ Auto Get Code (50s)</b> right here in the bot to receive your code automatically!"
                 )
         if outcome.refunded_units > 0:
             ref_str = format_currency_amount(outcome.refunded_amount, outcome.order.currency, lang_code=lang)
@@ -1320,6 +1331,20 @@ async def cb_order_detail(
             lines.append(f"\n🔐 <b>Delivered:</b>\n<pre>{escape_html(chr(10).join(delivered))}</pre>")
 
     code_rows = build_inbox_code_rows(order.id, delivered, lang_code=lang)
+    if code_rows:
+        if lang == "fa":
+            lines.append(
+                "\n📌 <b>راهنمای دریافت کد ورود:</b>\n"
+                "۱. اول وارد سایت https://muse.ai/ شوید.\n"
+                "۲. ایمیل بالا را در سایت وارد کنید.\n"
+                "۳. سپس دکمه <b>«⏱ دریافت کد خودکار (۵۰ث)»</b> را از طریق همین ربات بزنید تا کد خودکار برایتان ارسال شود."
+            )
+        else:
+            lines.append(
+                "\n📌 <b>How to get your login code:</b>\n"
+                "1. Open https://muse.ai/ and enter the email above.\n"
+                "2. Then tap <b>⏱ Auto Get Code (50s)</b> right here in the bot."
+            )
     kb = build_order_detail_kb(
         back_text=await i18n.get_text("btn.back", lang),
         main_menu_text=await i18n.get_text("btn.main_menu", lang),
@@ -1358,7 +1383,7 @@ def _format_code_result_message(
                 parts.append(f"\n🔑 کد تأیید (برای کپی لمس کنید):\n<code>{escape_html(code)}</code>")
             if raw_preview and raw_preview != (code or ""):
                 parts.append(f"\n📄 متن دریافتی:\n<pre>{escape_html(raw_preview)}</pre>")
-            parts.append("\n<i>اگر کد جدیدی درخواست کردید، روی «🔄 بررسی مجدد کد» بزنید.</i>")
+            parts.append("\n<i>اگر کد جدیدی درخواست کردید، پس از ۵۰ ثانیه می‌توانید دوباره روی «⏱ دریافت کد خودکار» بزنید.</i>")
             return "\n".join(parts)
         parts = [
             f"✅ <b>Verification Code Received!</b>\n",
@@ -1369,7 +1394,7 @@ def _format_code_result_message(
             parts.append(f"\n🔑 Verification Code (tap to copy):\n<code>{escape_html(code)}</code>")
         if raw_preview and raw_preview != (code or ""):
             parts.append(f"\n📄 Inbox Message:\n<pre>{escape_html(raw_preview)}</pre>")
-        parts.append("\n<i>If you request a newer code, tap Refresh Code below.</i>")
+        parts.append("\n<i>If you request a newer code, tap Auto Get Code again after 50s.</i>")
         return "\n".join(parts)
 
     if lang == "fa":
@@ -1377,18 +1402,16 @@ def _format_code_result_message(
             f"⏳ <b>هنوز کدی برای این ایمیل دریافت نشده است.</b>\n\n"
             f"🧾 سفارش: <code>{escape_html(order_number)}</code>\n"
             f"📧 ایمیل: <code>{email_disp}</code>\n\n"
-            f"۱. ابتدا ایمیل بالا را در https://muse.ai/ وارد کنید (تا وقتی ایمیل را وارد نکنید کدی ارسال نمی‌شود).\n"
-            f"۲. ۵ تا ۱۰ ثانیه صبر کنید و دوباره روی <b>«🔄 بررسی مجدد کد»</b> بزنید.\n"
-            f"۳. یا روی <b>«⏱ ارسال خودکار کد (۶۰ث)»</b> بزنید تا به محض رسیدن کد خودکار همینجا ارسال شود.\n"
-            f"۴. اگر قبلاً ایمیل را وارد کرده‌اید و کدی نیامد، در Muse روی <b>Resend</b> بزنید."
+            f"۱. اول وارد سایت https://muse.ai/ شوید و ایمیل بالا را وارد کنید.\n"
+            f"۲. اگر قبلاً وارد کرده‌اید، روی <b>Resend</b> بزنید.\n"
+            f"۳. سپس دکمه <b>«⏱ دریافت کد خودکار (۵۰ث)»</b> را بزنید تا کد خودکار همینجا برایتان ارسال شود."
         )
     return (
         f"⏳ <b>No verification code received yet.</b>\n\n"
         f"🧾 Order: <code>{escape_html(order_number)}</code>\n"
-        f"📧 Email: <code>{email_disp}</code>\n\n"
-        f"1. Enter the email above on https://muse.ai/ first (no code is sent until you do).\n"
-        f"2. Wait 5–10 seconds and tap <b>🔄 Refresh Code</b>, or tap <b>⏱ Auto-Watch (60s)</b>.\n"
-        f"3. If you already entered the email, click <b>Resend</b> on Muse and try again."
+        f"📧 Email: <code>{escape_html(email_disp)}</code>\n\n"
+        f"1. First open https://muse.ai/ and enter the email above (or click Resend).\n"
+        f"2. Then tap <b>⏱ Auto Get Code (50s)</b> to receive the code automatically here."
     )
 
 
@@ -1490,15 +1513,49 @@ async def cb_order_watch_code(
         return
 
     watch_key = (order.id, item_idx)
-    existing_task = _ACTIVE_CODE_WATCHERS.get(watch_key)
+    now_mono = time.monotonic()
+
+    # Clean up finished watcher entries before enforcing concurrency & cooldown limits
+    for k, t in list(_ACTIVE_CODE_WATCHERS.items()):
+        if t.done():
+            _ACTIVE_CODE_WATCHERS.pop(k, None)
+    for uid, t in list(_ACTIVE_USER_WATCHERS.items()):
+        if t.done():
+            _ACTIVE_USER_WATCHERS.pop(uid, None)
+
+    existing_task = _ACTIVE_CODE_WATCHERS.get(watch_key) or _ACTIVE_USER_WATCHERS.get(user.id)
     if existing_task is not None and not existing_task.done():
+        cooldown_until = _CODE_WATCH_USER_COOLDOWNS.get(user.id, now_mono + CODE_WATCH_COOLDOWN_SECONDS)
+        rem_sec = max(1, math.ceil(cooldown_until - now_mono))
         already_msg = (
-            "⏳ رصد خودکار از قبل فعال است! ایمیل را در muse.ai وارد کنید."
+            f"⏳ دریافت خودکار کد از قبل فعال است! لطفاً تا {rem_sec} ثانیه دیگر صبر کنید."
             if lang == "fa"
-            else "⏳ Auto-watch is already running! Enter your email on muse.ai."
+            else f"⏳ Auto code check is already running! Please wait {rem_sec}s."
         )
-        await callback.answer(already_msg, show_alert=False)
+        await callback.answer(already_msg, show_alert=True)
         return
+
+    cooldown_until = _CODE_WATCH_USER_COOLDOWNS.get(user.id, 0.0)
+    if cooldown_until > now_mono:
+        rem_sec = max(1, math.ceil(cooldown_until - now_mono))
+        wait_msg = (
+            f"⏳ برای حفظ پایداری سرور، لطفاً {rem_sec} ثانیه دیگر دوباره روی دریافت کد خودکار بزنید."
+            if lang == "fa"
+            else f"⏳ Please wait {rem_sec}s before starting another auto code check."
+        )
+        await callback.answer(wait_msg, show_alert=True)
+        return
+
+    if len(_ACTIVE_CODE_WATCHERS) >= CODE_WATCH_MAX_CONCURRENT:
+        busy_msg = (
+            "⚠️ ترافیک بررسی کد بالاست؛ لطفاً ۱۰ ثانیه دیگر تلاش کنید یا از دکمه «باز کردن سایت کد» استفاده کنید."
+            if lang == "fa"
+            else "⚠️ Server is busy checking codes; please retry in 10s or open the inbox link directly."
+        )
+        await callback.answer(busy_msg, show_alert=True)
+        return
+
+    _CODE_WATCH_USER_COOLDOWNS[user.id] = now_mono + CODE_WATCH_COOLDOWN_SECONDS
 
     chat_id = (
         callback.message.chat.id
@@ -1517,29 +1574,33 @@ async def cb_order_watch_code(
 
     if lang == "fa":
         wait_text = (
-            f"⏱ <b>رصد خودکار کد تأیید فعال شد (۶۰ ثانیه)</b>\n\n"
+            f"⏱ <b>دریافت خودکار کد فعال شد ({CODE_WATCH_DURATION_SECONDS} ثانیه)</b>\n\n"
             f"🧾 سفارش: <code>{escape_html(order.order_number)}</code>\n"
-            f"📧 ایمیل: <code>{escape_html(parsed.email or '-')}</code>\n\n"
-            f"الان ایمیل بالا را در https://muse.ai/ وارد کنید (یا دکمه Resend را بزنید).\n"
+            f"📧 ایمیل شما: <code>{escape_html(parsed.email or '-')}</code>\n\n"
+            f"اگر هنوز ایمیل را در https://muse.ai/ وارد نکرده‌اید همین الان وارد کنید (یا دکمه Resend بزنید).\n"
             f"به محض رسیدن کد، <b>به‌صورت خودکار همینجا برایتان ارسال می‌شود</b>!"
         )
     else:
         wait_text = (
-            f"⏱ <b>Auto-Watch Active (60 seconds)</b>\n\n"
+            f"⏱ <b>Auto Get Code Active ({CODE_WATCH_DURATION_SECONDS} seconds)</b>\n\n"
             f"🧾 Order: <code>{escape_html(order.order_number)}</code>\n"
-            f"📧 Email: <code>{escape_html(parsed.email or '-')}</code>\n\n"
-            f"Enter the email above on https://muse.ai/ (or tap Resend). "
+            f"📧 Your Email: <code>{escape_html(parsed.email or '-')}</code>\n\n"
+            f"If you haven't entered the email on https://muse.ai/ yet, enter it now (or click Resend). "
             f"Your verification code will be sent here automatically as soon as it arrives!"
         )
     await _safe_edit_or_send(callback, wait_text, reply_markup=kb)
-    await callback.answer("⏱ رصد خودکار شروع شد!" if lang == "fa" else "⏱ Auto-watch started!")
+    await callback.answer(
+        f"⏱ دریافت خودکار کد ({CODE_WATCH_DURATION_SECONDS}ث) شروع شد!"
+        if lang == "fa"
+        else f"⏱ Auto code check ({CODE_WATCH_DURATION_SECONDS}s) started!"
+    )
 
     if bot_ref is None or not chat_id:
         return
 
     async def _watch_loop() -> None:
         try:
-            for step in range(15):  # 15 * 4s = 60s
+            for step in range(CODE_WATCH_MAX_STEPS):  # 10 checks * 5s = 50s max
                 res = await fetch_inbox_verification_code(
                     parsed.inbox_url or "",
                     email=parsed.email,
@@ -1564,17 +1625,17 @@ async def cb_order_watch_code(
                     except Exception as exc:
                         logger.warning("Failed sending watched code to chat %s: %s", chat_id, exc)
                     return
-                if step < 14:
-                    await asyncio.sleep(4.0)
+                if step < CODE_WATCH_MAX_STEPS - 1:
+                    await asyncio.sleep(CODE_WATCH_POLL_INTERVAL_SECONDS)
 
             timeout_text = (
-                f"⌛ <b>مهلت ۶۰ ثانیه‌ای رصد خودکار به پایان رسید و هنوز کدی دریافت نشد.</b>\n\n"
-                f"📧 ایمیل: <code>{escape_html(parsed.email or '-')}</code>\n"
-                f"اگر ایمیل را در https://muse.ai/ وارد کرده‌اید، دکمه <b>Resend</b> را بزنید و دوباره یکی از دکمه‌های زیر را لمس کنید:"
+                f"⌛ <b>مهلت {CODE_WATCH_DURATION_SECONDS} ثانیه‌ای دریافت خودکار به پایان رسید و هنوز کدی دریافت نشد.</b>\n\n"
+                f"📧 ایمیل شما: <code>{escape_html(parsed.email or '-')}</code>\n"
+                f"ابتدا مطمئن شوید ایمیل را در https://muse.ai/ وارد کرده‌اید (یا دکمه <b>Resend</b> را بزنید)، سپس دوباره دکمه زیر را لمس کنید:"
                 if lang == "fa"
-                else f"⌛ <b>60-second auto-watch ended without a code.</b>\n\n"
-                f"📧 Email: <code>{escape_html(parsed.email or '-')}</code>\n"
-                f"Click <b>Resend</b> on https://muse.ai/ and tap Refresh or Auto-Watch below:"
+                else f"⌛ <b>{CODE_WATCH_DURATION_SECONDS}-second auto code check ended without a code.</b>\n\n"
+                f"📧 Your Email: <code>{escape_html(parsed.email or '-')}</code>\n"
+                f"Make sure you entered the email on https://muse.ai/ (or tap <b>Resend</b>), then tap below to retry:"
             )
             try:
                 await bot_ref.send_message(
@@ -1587,9 +1648,11 @@ async def cb_order_watch_code(
                 pass
         finally:
             _ACTIVE_CODE_WATCHERS.pop(watch_key, None)
+            _ACTIVE_USER_WATCHERS.pop(user.id, None)
 
     task = asyncio.create_task(_watch_loop(), name=f"muse_code_watch_{order.id}_{item_idx}")
     _ACTIVE_CODE_WATCHERS[watch_key] = task
+    _ACTIVE_USER_WATCHERS[user.id] = task
 
 
 __all__ = ["router"]

@@ -44,6 +44,14 @@ _DIRECT_SHORT_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,8}$")
 
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _ACTIVE_CODE_WATCHERS: dict[tuple[int, int], asyncio.Task[Any]] = {}
+_ACTIVE_USER_WATCHERS: dict[int, asyncio.Task[Any]] = {}
+_CODE_WATCH_USER_COOLDOWNS: dict[int, float] = {}
+
+CODE_WATCH_DURATION_SECONDS = 50
+CODE_WATCH_POLL_INTERVAL_SECONDS = 5.0
+CODE_WATCH_MAX_STEPS = 10
+CODE_WATCH_COOLDOWN_SECONDS = 50
+CODE_WATCH_MAX_CONCURRENT = 40
 
 
 @dataclass(frozen=True, slots=True)

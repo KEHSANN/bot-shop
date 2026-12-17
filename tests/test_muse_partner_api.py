@@ -15,7 +15,12 @@ from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from sqlalchemy import delete
 
-from app.bot.handlers.shop import cb_order_fetch_code, cb_purchase_product, msg_manual_fulfillment_input
+from app.bot.handlers.shop import (
+    cb_order_fetch_code,
+    cb_order_watch_code,
+    cb_purchase_product,
+    msg_manual_fulfillment_input,
+)
 from app.bot.keyboards.common_kb import OrderCB, ProdCB
 from app.bot.keyboards.shop_kb import build_inbox_code_rows, build_product_detail_kb
 from app.bot.states import ShopStates
@@ -526,13 +531,13 @@ def test_inbox_credential_parser_ssrf_guard_and_otp_extraction() -> None:
     )
     assert extract_verification_code_from_body("کد تأیید شما: 654321")[0] == "654321"
 
-    # Button payload size <= 64 bytes
+    # Button payload size <= 64 bytes and auto-watch-only button (no manual code_ button)
     rows = build_inbox_code_rows(123456, [p2.raw], lang_code="fa")
     assert len(rows) == 2
-    for row in rows:
-        for btn in row:
-            if btn.callback_data:
-                assert len(btn.callback_data.encode("utf-8")) <= 64
+    cbs = [btn.callback_data for row in rows for btn in row if btn.callback_data]
+    assert cbs == [OrderCB(id=123456, action="watch_0").pack()]
+    for cb_str in cbs:
+        assert len(cb_str.encode("utf-8")) <= 64
 
     # Pretty delivery formatting for Persian & English + None for generic raw keys
     pretty_fa = format_delivered_accounts_html([p2.raw], lang="fa")
@@ -641,3 +646,42 @@ async def test_fetch_inbox_verification_code_and_bot_handler_idor(monkeypatch: p
     rendered = cb_ok.message.edit_text.call_args.kwargs["text"]
     assert "<code>482913</code>" in rendered
     assert "ready@demo.net" in rendered
+
+    # Auto-watch delivers code automatically AND enforces 50s cooldown on immediate retry
+    import asyncio as _asyncio
+    from app.services.muse_service import (
+        _ACTIVE_CODE_WATCHERS,
+        _ACTIVE_USER_WATCHERS,
+        _CODE_WATCH_USER_COOLDOWNS,
+    )
+
+    _ACTIVE_CODE_WATCHERS.clear()
+    _ACTIVE_USER_WATCHERS.clear()
+    _CODE_WATCH_USER_COOLDOWNS.clear()
+
+    bot_watch = MagicMock()
+    bot_watch.send_message = AsyncMock()
+    cb_w1 = _make_cb()
+    cb_w1.bot = bot_watch
+    cb_w1.message.chat = MagicMock(id=10010)
+
+    await cb_order_watch_code(
+        cb_w1, OrderCB(id=555, action="watch_0"), owner, "fa", FakeI18n(), FakeShop()  # type: ignore[arg-type]
+    )
+    # Wait briefly for the immediate first poll in background task to deliver the code
+    task = _ACTIVE_CODE_WATCHERS.get((555, 0))
+    if task is not None:
+        await _asyncio.wait_for(task, timeout=3.0)
+    bot_watch.send_message.assert_awaited_once()
+    assert "<code>482913</code>" in bot_watch.send_message.call_args.kwargs["text"]
+
+    # Immediate second click within 50s cooldown is blocked with show_alert=True
+    cb_w2 = _make_cb()
+    cb_w2.bot = bot_watch
+    cb_w2.message.chat = MagicMock(id=10010)
+    await cb_order_watch_code(
+        cb_w2, OrderCB(id=555, action="watch_0"), owner, "fa", FakeI18n(), FakeShop()  # type: ignore[arg-type]
+    )
+    cb_w2.answer.assert_awaited_once()
+    assert cb_w2.answer.call_args.kwargs.get("show_alert") is True
+    cb_w2.message.edit_text.assert_not_awaited()
