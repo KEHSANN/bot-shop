@@ -156,12 +156,6 @@ class ShopServiceProtocol(Protocol):
         search: str | None = None,
     ) -> list[OrderDTO]: ...
 
-    async def get_order_counts_by_product(
-        self,
-        *,
-        status: OrderStatus | None = None,
-    ) -> dict[int, int]: ...
-
 
 @runtime_checkable
 class PaymentServiceProtocol(Protocol):

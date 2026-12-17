@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import CallbackQuery, Message
 from sqlalchemy import delete, select
 
 from app.bot.handlers.admin.catalog import cb_order_view, cb_orders_list
@@ -32,6 +34,8 @@ from app.services.user_service import UserService
 
 
 def test_orders_list_kb_dynamic_product_tabs_and_overflow_picker() -> None:
+    now = datetime.now(UTC)
+
     def _mk_prod(pid: int, title: str, emoji: str, active: bool = True) -> ProductDTO:
         return ProductDTO(
             id=pid,
@@ -52,6 +56,9 @@ def test_orders_list_kb_dynamic_product_tabs_and_overflow_picker() -> None:
             titles_json={"fa": title, "en": title},
             descriptions_json={},
             rules_json={},
+            manual_prompts_json={},
+            created_at=now,
+            updated_at=now,
         )
 
     prods = [
@@ -199,9 +206,9 @@ async def test_per_product_order_filtering_db_and_telegram_contextual_back(
         fsm = FSMContext(storage=storage, key=StorageKey(bot_id=1, chat_id=tg_id, user_id=tg_id))
 
         def _make_cb() -> MagicMock:
-            cb = MagicMock()
+            cb = MagicMock(spec=CallbackQuery)
             cb.answer = AsyncMock()
-            cb.message = MagicMock()
+            cb.message = MagicMock(spec=Message)
             cb.message.photo = None
             cb.message.document = None
             cb.message.video = None
