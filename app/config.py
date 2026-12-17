@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     NOWPAYMENTS_IPN_SECRET: str = Field(default="", repr=False)
     OXAPAY_MERCHANT_API_KEY: str = Field(default="", repr=False)
 
+    # MusePromote Partner API (Muse accounts redeem & invite boost)
+    MUSE_API_BASE_URL: str = "https://mwhrnueow.click"
+    MUSE_API_KEY: str = Field(default="", repr=False)
+
     @field_validator("ADMIN_TELEGRAM_IDS", mode="before")
     @classmethod
     def _parse_admin_ids(cls, value: Any) -> list[int]:

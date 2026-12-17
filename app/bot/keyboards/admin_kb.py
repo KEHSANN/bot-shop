@@ -94,6 +94,12 @@ def build_admin_home_kb() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
+                    text="🎵 Muse Partner API & Balance",
+                    callback_data=AdmCB(sec="set", act="muse").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="🏠 Customer Main Menu",
                     callback_data=MenuCB(action="main").pack(),
                 )
@@ -1574,9 +1580,59 @@ def build_settings_kb(*, maintenance_on: bool = False, force_join_on: bool = Fal
             ],
             [
                 InlineKeyboardButton(
+                    text="🎵 Muse Partner API & Balance",
+                    callback_data=AdmCB(sec="set", act="muse").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="🔙 Back to CMS Menu",
                     callback_data=AdmCB(sec="cms", act="menu").pack(),
                 )
+            ],
+        ]
+    )
+
+
+def build_muse_api_kb() -> InlineKeyboardMarkup:
+    """Build MusePromote Partner API status, key setup, redemptions, and boosts keyboard."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔄 Refresh Balance & Health",
+                    callback_data=AdmCB(sec="set", act="muse").pack(),
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔑 Set Muse API Key",
+                    callback_data=AdmCB(sec="set", act="muse_key").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="🌐 Set Base URL",
+                    callback_data=AdmCB(sec="set", act="muse_url").pack(),
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📋 Recent Redemptions",
+                    callback_data=AdmCB(sec="set", act="muse_red").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="⚡ Recent Boosts",
+                    callback_data=AdmCB(sec="set", act="muse_bst").pack(),
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔙 Back to Settings",
+                    callback_data=AdmCB(sec="set", act="list").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="🏠 Admin Home",
+                    callback_data=AdmCB(sec="home", act="view").pack(),
+                ),
             ],
         ]
     )

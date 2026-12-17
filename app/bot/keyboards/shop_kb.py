@@ -216,7 +216,9 @@ def build_product_detail_kb(
         ],
     ]
 
-    if lang_code == "fa" and product.price_irt is not None:
+    if lang_code == "fa" and product.price_irt is not None and (
+        product.price_irt > Decimal("0") or product.price_usd <= Decimal("0")
+    ):
         rows.append(
             [
                 InlineKeyboardButton(

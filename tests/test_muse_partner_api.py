@@ -1,0 +1,482 @@
+"""Comprehensive tests for MusePromote Partner API integration (Redeem + Boost + Auto-Refund)."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from decimal import Decimal
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
+from sqlalchemy import delete
+
+from app.bot.handlers.shop import cb_purchase_product, msg_manual_fulfillment_input
+from app.bot.keyboards.common_kb import ProdCB
+from app.bot.keyboards.shop_kb import build_product_detail_kb
+from app.bot.states import ShopStates
+from app.core.constants import Currency, DeliveryType, OrderStatus
+from app.core.exceptions import ValidationError
+from app.core.security import generate_fernet_key
+from app.database.models import Category, Order, OrderItem, Product, User, WalletLedger
+from app.services.dtos import (
+    BalanceAdjustmentDTO,
+    CategoryCreateDTO,
+    ProductCreateDTO,
+    UserCreateOrUpdateDTO,
+)
+from app.services.muse_service import (
+    MuseIntegrationService,
+    MusePartnerClient,
+    decrypt_muse_api_key,
+    detect_muse_product_spec,
+    encrypt_muse_api_key,
+    mask_muse_api_key,
+    validate_muse_invite_code,
+)
+from app.services.shop_service import ShopService
+from app.services.user_service import UserService
+
+
+def test_muse_invite_code_key_encryption_and_spec_detection() -> None:
+    ok, norm, html_err, plain_err = validate_muse_invite_code("ab12cd", lang="fa")
+    assert ok is True and norm == "AB12CD" and html_err is None and plain_err is None
+
+    ok_bad, _, html_bad, plain_bad = validate_muse_invite_code("AB-12", lang="fa")
+    assert ok_bad is False and html_bad is not None and "۶ کاراکتر" in html_bad and plain_bad is not None
+
+    fernet_key = generate_fernet_key()
+    enc = encrypt_muse_api_key("mp_live_secret_123456789", fernet_key)
+    assert enc.startswith("enc:")
+    assert "mp_live_secret" not in enc
+    assert decrypt_muse_api_key(enc, fernet_key) == "mp_live_secret_123456789"
+    assert mask_muse_api_key("mp_live_secret_123456789") == "mp_••••••6789"
+
+
+async def test_muse_partner_client_http_endpoints_and_retries() -> None:
+    seen_redeem_keys: list[str] = []
+    processing_once = {"done": False}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"ok": True})
+        assert request.headers.get("X-API-Key") == "test-key-xyz"
+        if request.url.path == "/v1/balance":
+            return httpx.Response(200, json={"user_id": 7, "username": "partner_shop", "chances": 40})
+        if request.url.path == "/v1/redeem":
+            body = json.loads(request.content.decode())
+            seen_redeem_keys.append(body["idempotency_key"])
+            if not processing_once["done"]:
+                processing_once["done"] = True
+                return httpx.Response(409, json={"error": "already_processing"})
+            return httpx.Response(
+                201,
+                json={
+                    "redemption_id": 501,
+                    "chances_spent": 2,
+                    "product_id": 120,
+                    "product_name": "MUSE AI 1B TOKEN (NW)",
+                    "tokens": "10亿",
+                    "credential": "u1@musemail.cc | https://inbox.example/1",
+                    "credential_kind": "link",
+                    "credential_note": "Use email to sign in",
+                    "remaining_chances": 38,
+                    "status": "done",
+                },
+            )
+        if request.url.path == "/v1/boost":
+            body = json.loads(request.content.decode())
+            return httpx.Response(
+                201,
+                json={
+                    "boost_id": 88,
+                    "invite_code": body["invite_code"],
+                    "uses": body["uses"],
+                    "status": "queued",
+                    "remaining_chances": 33,
+                    "queue_total_uses": 10,
+                },
+            )
+        if request.url.path == "/v1/boosts/88":
+            return httpx.Response(
+                200,
+                json={
+                    "boost_id": 88,
+                    "invite_code": "ABC123",
+                    "uses": 5,
+                    "status": "completed",
+                    "completed_uses": 5,
+                },
+            )
+        return httpx.Response(404, json={"error": "not_found"})
+
+    client = MusePartnerClient(
+        api_key="test-key-xyz",
+        base_url="https://mwhrnueow.click",
+        transport=httpx.MockTransport(_handler),
+    )
+
+    assert await client.health() is True
+    bal = await client.get_balance()
+    assert bal.chances == 40 and bal.username == "partner_shop"
+
+    redeemed = await client.redeem_account(chances=2, product_id=120, idempotency_key="ord-1-item-1")
+    assert redeemed.redemption_id == 501
+    assert redeemed.credential == "u1@musemail.cc | https://inbox.example/1"
+    # Retried with the EXACT same idempotency_key on 409 already_processing!
+    assert seen_redeem_keys == ["ord-1-item-1", "ord-1-item-1"]
+
+    boosted = await client.create_boost(invite_code="abc123", uses=5, idempotency_key="boost-1")
+    assert boosted.boost_id == 88 and boosted.invite_code == "ABC123" and boosted.status == "queued"
+
+    st = await client.get_boost(88)
+    assert st.status == "completed" and st.completed_uses == 5
+
+
+async def test_muse_redeem_3_accounts_partial_refund_and_boost_usd_only_e2e(
+    db_session_factory: Any,
+    app_settings: Any,
+) -> None:
+    """End-to-end PostgreSQL verification of Muse Account redeem (qty=3 + partial refund) and Muse Boost."""
+    user_svc = UserService(db_session_factory, settings=app_settings)
+    shop_svc = ShopService(db_session_factory, encryption_key=generate_fernet_key())
+
+    tg_id = 7_600_000_000 + secrets.randbelow(900_000)
+    cat_id: int | None = None
+    prod_ids: list[int] = []
+    user_id: int | None = None
+    try:
+        user = await user_svc.upsert_telegram_user(
+            UserCreateOrUpdateDTO(telegram_id=tg_id, username="muse_buyer", first_name="Muse", language_code="fa")
+        )
+        user_id = user.id
+        await user_svc.adjust_balance(
+            BalanceAdjustmentDTO(
+                user_id=user.id,
+                currency=Currency.IRT,
+                amount=Decimal("500000"),
+                admin_id=1,
+                note="IRT fund",
+            )
+        )
+        await user_svc.adjust_balance(
+            BalanceAdjustmentDTO(
+                user_id=user.id,
+                currency=Currency.USD,
+                amount=Decimal("10.00"),
+                admin_id=1,
+                note="USD fund",
+            )
+        )
+
+        cat = await shop_svc.create_category(
+            CategoryCreateDTO(slug=f"muse-cat-{secrets.token_hex(3)}", names_json={"fa": "Muse", "en": "Muse"})
+        )
+        cat_id = cat.id
+
+        # 1. Muse 1B Account product (50,000 IRT / $0.40, stock=5)
+        muse_acc_prod = await shop_svc.create_product(
+            ProductCreateDTO(
+                category_id=cat.id,
+                slug=f"muse-acc-{secrets.token_hex(3)}",
+                delivery_type=DeliveryType.MANUAL,
+                manual_prompt_key="muse_api:redeem_1b",
+                price_usd=Decimal("0.40"),
+                price_irt=Decimal("50000"),
+                manual_stock_count=5,
+                titles_json={"fa": "🎵 اکانت Muse", "en": "🎵 Muse 1B Account"},
+            )
+        )
+        prod_ids.append(muse_acc_prod.id)
+
+        # 2. Muse Boost product ($0.50 USD-only, price_irt=None, stock=3)
+        muse_boost_prod = await shop_svc.create_product(
+            ProductCreateDTO(
+                category_id=cat.id,
+                slug=f"muse-bst-{secrets.token_hex(3)}",
+                delivery_type=DeliveryType.MANUAL,
+                manual_prompt_key="muse_api:boost",
+                price_usd=Decimal("0.50"),
+                price_irt=None,
+                manual_stock_count=3,
+                titles_json={"fa": "⚡ بوست Muse", "en": "⚡ Muse Boost"},
+            )
+        )
+        prod_ids.append(muse_boost_prod.id)
+
+        # Verify USD-only protection on Muse Boost
+        with pytest.raises(ValidationError):
+            await shop_svc.calculate_unit_price(muse_boost_prod.id, 1, Currency.IRT)
+        boost_kb_fa = build_product_detail_kb(muse_boost_prod, lang_code="fa")
+        boost_cbs = [btn.callback_data for row in boost_kb_fa.inline_keyboard for btn in row if btn.callback_data]
+        assert any("buy_usd" in cb for cb in boost_cbs)
+        assert not any("buy_irt" in cb for cb in boost_cbs)
+
+        # --- Scenario A: Redeem 3 Muse 1B accounts -> 3 distinct idempotency keys ---
+        redeem_keys: list[str] = []
+        counter = {"n": 0}
+
+        def _redeem_3_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/balance":
+                return httpx.Response(200, json={"user_id": 1, "username": "shop", "chances": 20})
+            if request.url.path == "/v1/redeem":
+                body = json.loads(request.content.decode())
+                redeem_keys.append(body["idempotency_key"])
+                counter["n"] += 1
+                n = counter["n"]
+                return httpx.Response(
+                    201,
+                    json={
+                        "redemption_id": 1000 + n,
+                        "chances_spent": 2,
+                        "product_id": 120,
+                        "product_name": "MUSE AI 1B TOKEN (NW)",
+                        "tokens": "10亿",
+                        "credential": f"acc{n}@muse.cc | https://mail.muse.cc/{n}",
+                        "credential_kind": "link",
+                        "credential_note": "",
+                        "remaining_chances": 20 - (2 * n),
+                        "status": "done",
+                    },
+                )
+            return httpx.Response(404)
+
+        muse_svc_3 = MuseIntegrationService(
+            db_session_factory,
+            settings=app_settings,
+            client_override=MusePartnerClient(
+                api_key="live-key-123",
+                transport=httpx.MockTransport(_redeem_3_handler),
+            ),
+        )
+        refreshed_user = await user_svc.get_by_id(user.id)
+        spec_acc = detect_muse_product_spec(muse_acc_prod)
+        assert spec_acc is not None and spec_acc.mode == "redeem" and spec_acc.chances_per_unit == 2
+
+        outcome_3 = await muse_svc_3.fulfill_order(
+            shop_service=shop_svc,
+            user=refreshed_user,
+            product=muse_acc_prod,
+            spec=spec_acc,
+            quantity=3,
+            currency=Currency.IRT,
+            lang="fa",
+        )
+        assert outcome_3.order.status == OrderStatus.COMPLETED
+        assert len(outcome_3.delivered_items) == 3
+        assert len(redeem_keys) == 3 and len(set(redeem_keys)) == 3
+        assert outcome_3.new_balance == Decimal("350000.00")
+
+        # Verify persisted encrypted items are decryptable in Order History
+        detail_3 = await shop_svc.get_order_detail(outcome_3.order.id, decrypt_items=True)
+        assert len(detail_3.items) == 3
+        assert all("acc" in (i.decrypted_payload or "") for i in detail_3.items)
+
+        # --- Scenario B: Partial failure (qty=2, item 1 succeeds, item 2 gets 409 sold_out -> 1 refunded!) ---
+        p_count = {"n": 0}
+
+        def _partial_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/balance":
+                return httpx.Response(200, json={"user_id": 1, "username": "shop", "chances": 10})
+            if request.url.path == "/v1/redeem":
+                p_count["n"] += 1
+                if p_count["n"] == 1:
+                    return httpx.Response(
+                        201,
+                        json={
+                            "redemption_id": 2001,
+                            "chances_spent": 2,
+                            "product_id": 120,
+                            "credential": "pinuser@muse.cc | 884422",
+                            "credential_kind": "pin",
+                            "credential_note": "Open mail.example.com and enter email + PIN",
+                            "remaining_chances": 8,
+                            "status": "done",
+                        },
+                    )
+                return httpx.Response(409, json={"error": "sold_out"})
+            return httpx.Response(404)
+
+        muse_svc_partial = MuseIntegrationService(
+            db_session_factory,
+            settings=app_settings,
+            client_override=MusePartnerClient(
+                api_key="live-key-123",
+                transport=httpx.MockTransport(_partial_handler),
+            ),
+        )
+        refreshed_user = await user_svc.get_by_id(user.id)
+        outcome_partial = await muse_svc_partial.fulfill_order(
+            shop_service=shop_svc,
+            user=refreshed_user,
+            product=await shop_svc.get_product_detail(muse_acc_prod.id),
+            spec=spec_acc,
+            quantity=2,
+            currency=Currency.IRT,
+            lang="fa",
+        )
+        assert outcome_partial.order.status == OrderStatus.COMPLETED
+        assert len(outcome_partial.delivered_items) == 1
+        assert "pinuser@muse.cc" in outcome_partial.delivered_items[0]
+        assert "Open mail.example.com" in outcome_partial.delivered_items[0]
+        assert outcome_partial.refunded_units == 1
+        assert outcome_partial.refunded_amount == Decimal("50000.00")
+        after_partial_user = await user_svc.get_by_id(user.id)
+        assert after_partial_user.balance_irt == Decimal("300000.00")  # 350k - 100k + 50k refund
+        after_partial_prod = await shop_svc.get_product_detail(muse_acc_prod.id)
+        assert after_partial_prod.manual_stock_count == 1  # started at 5, -3 = 2, -2 + 1 refund = 1
+
+        # --- Scenario C: Muse Boost via Telegram Bot Handlers (invalid code blocked -> valid code queued -> status synced) ---
+        boost_calls: list[dict[str, Any]] = []
+        boost_status_phase = {"status": "completed"}
+
+        def _boost_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/balance":
+                return httpx.Response(200, json={"user_id": 1, "username": "shop", "chances": 15})
+            if request.url.path == "/v1/boost":
+                body = json.loads(request.content.decode())
+                boost_calls.append(body)
+                if body["invite_code"] == "FULL99":
+                    return httpx.Response(409, json={"error": "code_booster_limit"})
+                return httpx.Response(
+                    201,
+                    json={
+                        "boost_id": 777,
+                        "invite_code": body["invite_code"],
+                        "uses": body["uses"],
+                        "status": "queued",
+                        "remaining_chances": 13,
+                        "queue_total_uses": 5,
+                    },
+                )
+            if request.url.path == "/v1/boosts/777":
+                return httpx.Response(
+                    200,
+                    json={
+                        "boost_id": 777,
+                        "invite_code": "XYZ789",
+                        "uses": 2,
+                        "status": boost_status_phase["status"],
+                        "completed_uses": 2,
+                    },
+                )
+            return httpx.Response(404)
+
+        muse_svc_boost = MuseIntegrationService(
+            db_session_factory,
+            settings=app_settings,
+            client_override=MusePartnerClient(
+                api_key="live-key-123",
+                transport=httpx.MockTransport(_boost_handler),
+            ),
+        )
+
+        class FakeI18n:
+            async def get_text(self, key: str, lang: str, **kwargs: Any) -> str:
+                return key
+
+        storage = MemoryStorage()
+        state = FSMContext(storage=storage, key=StorageKey(bot_id=1, chat_id=tg_id, user_id=tg_id))
+        await state.update_data(shop_prod_id=muse_boost_prod.id, shop_qty=2)
+        bot_mock = MagicMock()
+        bot_mock.send_message = AsyncMock()
+        cb = MagicMock()
+        cb.bot = bot_mock
+        cb.answer = AsyncMock()
+        cb.message = MagicMock()
+        cb.message.photo = None
+        cb.message.document = None
+        cb.message.video = None
+        cb.message.edit_text = AsyncMock()
+        cb.message.answer = AsyncMock()
+
+        try:
+            refreshed_user = await user_svc.get_by_id(user.id)
+            await cb_purchase_product(
+                cb,
+                ProdCB(id=muse_boost_prod.id, action="buy_usd"),
+                state,
+                refreshed_user,
+                "fa",
+                FakeI18n(),  # type: ignore[arg-type]
+                shop_svc,
+                muse_service=muse_svc_boost,
+            )
+            assert await state.get_state() == ShopStates.waiting_manual_input.state
+            assert len(boost_calls) == 0  # No charge yet!
+
+            # Invalid invite code -> rejected without charge
+            bad_msg = MagicMock()
+            bad_msg.bot = bot_mock
+            bad_msg.text = "invalid-code"
+            bad_msg.caption = None
+            bad_msg.answer = AsyncMock()
+            await msg_manual_fulfillment_input(
+                bad_msg, state, refreshed_user, "fa", FakeI18n(), shop_svc, muse_service=muse_svc_boost  # type: ignore[arg-type]
+            )
+            assert len(boost_calls) == 0
+            assert await state.get_state() == ShopStates.waiting_manual_input.state
+            assert (await user_svc.get_by_id(user.id)).balance_usd == Decimal("10.00000000")
+
+            # Valid invite code -> charges $1.00 (2 x $0.50), calls POST /v1/boost with uses=2
+            good_msg = MagicMock()
+            good_msg.bot = bot_mock
+            good_msg.text = "xyz789"
+            good_msg.caption = None
+            good_msg.answer = AsyncMock()
+            await msg_manual_fulfillment_input(
+                good_msg, state, refreshed_user, "fa", FakeI18n(), shop_svc, muse_service=muse_svc_boost  # type: ignore[arg-type]
+            )
+            assert len(boost_calls) == 1
+            assert boost_calls[0]["invite_code"] == "XYZ789"
+            assert boost_calls[0]["uses"] == 2
+            assert await state.get_state() is None
+            assert "#777" in good_msg.answer.call_args.args[0]
+            assert (await user_svc.get_by_id(user.id)).balance_usd == Decimal("9.00000000")
+
+            # Sync status transitions queued order -> COMPLETED
+            u_orders = await shop_svc.list_user_orders(user.id)
+            boost_order = next(o for o in u_orders if o.product_id == muse_boost_prod.id)
+            assert boost_order.status == OrderStatus.PENDING_FULFILLMENT
+            synced = await muse_svc_boost.sync_boost_order_status(boost_order, shop_svc)
+            assert synced.status == OrderStatus.COMPLETED
+
+            # Booster limit error (409 code_booster_limit) auto-refunds USD balance cleanly!
+            with pytest.raises(ValidationError) as exc_info:
+                await muse_svc_boost.fulfill_order(
+                    shop_service=shop_svc,
+                    user=await user_svc.get_by_id(user.id),
+                    product=await shop_svc.get_product_detail(muse_boost_prod.id),
+                    spec=detect_muse_product_spec(muse_boost_prod),  # type: ignore[arg-type]
+                    quantity=1,
+                    currency=Currency.USD,
+                    lang="fa",
+                    invite_code="FULL99",
+                )
+            assert "سقف مجاز ۲ بوستر" in exc_info.value.message
+            assert (await user_svc.get_by_id(user.id)).balance_usd == Decimal("9.00000000")
+            assert (await shop_svc.get_product_detail(muse_boost_prod.id)).manual_stock_count == 1
+        finally:
+            await storage.close()
+    finally:
+        async with db_session_factory() as session:
+            async with session.begin():
+                if user_id is not None:
+                    ord_ids = (
+                        await session.execute(
+                            Order.__table__.select().where(Order.user_id == user_id)
+                        )
+                    ).scalars().all()
+                    if ord_ids:
+                        await session.execute(delete(OrderItem).where(OrderItem.order_id.in_(ord_ids)))
+                    await session.execute(delete(Order).where(Order.user_id == user_id))
+                    await session.execute(delete(WalletLedger).where(WalletLedger.user_id == user_id))
+                    await session.execute(delete(User).where(User.id == user_id))
+                for pid in prod_ids:
+                    await session.execute(delete(Product).where(Product.id == pid))
+                if cat_id is not None:
+                    await session.execute(delete(Category).where(Category.id == cat_id))

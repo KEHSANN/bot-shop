@@ -59,6 +59,11 @@ from app.services.interfaces import (
     SupportServiceProtocol,
     UserServiceProtocol,
 )
+from app.services.muse_service import (
+    MuseIntegrationService,
+    detect_muse_product_spec,
+    extract_muse_boost_id,
+)
 from app.web_admin.deps import (
     CUSTOMER_CSRF_COOKIE_NAME,
     CustomerPrincipal,
@@ -493,11 +498,11 @@ async def _serialize_catalog_payload(
     serialized_products: list[dict[str, Any]] = []
     for prod in products:
         detail = await shop_service.get_product_detail(prod.id)
-        price_irt = (
-            detail.price_irt
-            if detail.price_irt is not None
-            else (detail.price_usd * rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-        )
+        if detail.price_irt is None or (
+            Decimal(detail.price_irt) <= Decimal("0") and Decimal(detail.price_usd) > Decimal("0")
+        ):
+            continue
+        price_irt = detail.price_irt
         tiers_out: list[dict[str, Any]] = []
         for t in sorted(detail.bulk_tiers, key=lambda x: x.min_qty):
             t_irt = (
@@ -804,11 +809,19 @@ async def storefront_me_api(
     orders_out: list[dict[str, Any]] = []
     for o in orders_summary:
         detail = o
-        if o.status == OrderStatus.COMPLETED:
+        if o.status == OrderStatus.PENDING_FULFILLMENT and extract_muse_boost_id(o.fulfillment_note):
             try:
-                detail = await shop_service.get_order_detail(o.id, decrypt_items=True)
+                active_muse = MuseIntegrationService(
+                    session_factory=getattr(shop_service, "_session_factory", None),
+                )
+                detail = await active_muse.sync_boost_order_status(o, shop_service)
+            except Exception:
+                detail = o
+        if detail.status == OrderStatus.COMPLETED:
+            try:
+                detail = await shop_service.get_order_detail(detail.id, decrypt_items=True)
             except Exception as exc:
-                logger.warning("Could not decrypt items for order %s: %s", o.id, exc)
+                logger.warning("Could not decrypt items for order %s: %s", detail.id, exc)
         orders_out.append(detail.model_dump(mode="json"))
 
     payments = await payment_service.list_payments(user_id=user.id, limit=50)
@@ -854,6 +867,37 @@ async def storefront_purchase_api(
     fulfillment_input = str(payload.get("fulfillment_input") or "").strip() or None
 
     detail = await shop_service.get_product_detail(product_id)
+    muse_spec = detect_muse_product_spec(detail)
+    if muse_spec is not None:
+        user = await user_service.get_by_id(customer.user_id)
+        active_muse = MuseIntegrationService(
+            session_factory=getattr(request.app.state, "session_factory", None)
+            or getattr(shop_service, "_session_factory", None),
+            settings=settings,
+        )
+        outcome = await active_muse.fulfill_order(
+            shop_service=shop_service,
+            user=user,
+            product=detail,
+            spec=muse_spec,
+            quantity=quantity,
+            currency=Currency.IRT,
+            lang=STOREFRONT_LANG,
+            invite_code=fulfillment_input,
+            bot=getattr(request.app.state, "bot", None),
+            settings=settings,
+        )
+        refreshed_user = await user_service.get_by_id(customer.user_id)
+        return JSONResponse(
+            {
+                "ok": True,
+                "order": outcome.order.model_dump(mode="json"),
+                "delivered_items": outcome.delivered_items,
+                "new_balance": str(outcome.new_balance),
+                "user": _serialize_customer(refreshed_user),
+            }
+        )
+
     has_manual_prompt = detail.delivery_type == DeliveryType.MANUAL and bool(
         (detail.manual_prompt_key and detail.manual_prompt_key.strip())
         or (detail.manual_prompts_json and any(str(v).strip() for v in detail.manual_prompts_json.values()))

@@ -121,6 +121,16 @@ async def seed_app_settings(session: AsyncSession) -> int:
             "",
             "Required Telegram channel(s) for force-join: @username or -100chatid|https://t.me/+invite (one per line)",
         ),
+        (
+            SettingKey.MUSE_API_BASE_URL.value,
+            settings.MUSE_API_BASE_URL or "https://mwhrnueow.click",
+            "MusePromote Partner API base URL",
+        ),
+        (
+            SettingKey.MUSE_API_KEY.value,
+            "",
+            "MusePromote Partner API key (encrypted at rest)",
+        ),
     ]
     existing = set((await session.execute(select(AppSetting.key))).scalars().all())
     inserted = 0

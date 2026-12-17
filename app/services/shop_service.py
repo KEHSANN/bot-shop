@@ -210,7 +210,9 @@ class ShopService:
             return _quantize_for_currency(Decimal(raw_price), Currency.USD)
 
         if currency == Currency.IRT:
-            if product.price_irt is None:
+            if product.price_irt is None or (
+                Decimal(product.price_irt) <= Decimal("0") and Decimal(product.price_usd) > Decimal("0")
+            ):
                 raise ValidationError("IRT pricing is not configured for this product")
             if best_tier is not None and best_tier.unit_price_irt is not None:
                 raw_price = best_tier.unit_price_irt
@@ -1007,6 +1009,216 @@ class ShopService:
                 await session.flush()
                 await session.refresh(order)
                 return self._to_order_dto(order)
+
+    async def complete_api_order(
+        self,
+        order_id: int,
+        delivered_payloads: Sequence[str],
+        *,
+        fulfillment_note: str | None = None,
+    ) -> OrderDTO:
+        """Encrypt and attach API-delivered credentials to an order and mark it COMPLETED."""
+        now = datetime.now(UTC)
+        async with self._session_factory() as session:
+            async with session.begin():
+                order = (
+                    await session.execute(
+                        select(Order)
+                        .options(selectinload(Order.items))
+                        .where(Order.id == order_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if order is None:
+                    raise NotFoundError(f"Order {order_id} not found")
+
+                cleaned_payloads = [str(p).strip() for p in delivered_payloads if str(p).strip()]
+                decrypted_map: dict[int, str] = {}
+                created_items: list[OrderItem] = []
+                for text in cleaned_payloads:
+                    item = OrderItem(
+                        order_id=order.id,
+                        product_id=order.product_id,
+                        stock_id=None,
+                        encrypted_delivered_payload=encrypt_secret(text, self._encryption_key),
+                        unit_price=order.unit_price,
+                    )
+                    session.add(item)
+                    created_items.append(item)
+                await session.flush()
+                for item, text in zip(created_items, cleaned_payloads, strict=True):
+                    decrypted_map[item.id] = text
+
+                order.status = OrderStatus.COMPLETED.value
+                order.fulfilled_at = now
+                if fulfillment_note and fulfillment_note.strip():
+                    order.fulfillment_note = fulfillment_note.strip()
+                await session.flush()
+                refreshed = (
+                    await session.execute(
+                        select(Order)
+                        .options(selectinload(Order.items))
+                        .where(Order.id == order.id)
+                    )
+                ).scalar_one()
+                return self._to_order_dto(refreshed, decrypted_map=decrypted_map)
+
+    async def complete_partial_api_order(
+        self,
+        order_id: int,
+        delivered_payloads: Sequence[str],
+        *,
+        undelivered_qty: int,
+        fulfillment_note: str | None = None,
+    ) -> tuple[OrderDTO, Decimal]:
+        """Deliver succeeded API credentials and atomically refund undelivered units to user wallet."""
+        now = datetime.now(UTC)
+        async with self._session_factory() as session:
+            async with session.begin():
+                order = (
+                    await session.execute(
+                        select(Order)
+                        .options(selectinload(Order.items))
+                        .where(Order.id == order_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if order is None:
+                    raise NotFoundError(f"Order {order_id} not found")
+
+                currency = Currency(order.currency)
+                safe_undelivered = max(0, min(int(undelivered_qty), order.quantity))
+                refund_amount = _quantize_for_currency(
+                    Decimal(order.unit_price) * Decimal(safe_undelivered),
+                    currency,
+                )
+
+                decrypted_map: dict[int, str] = {}
+                cleaned_payloads = [str(p).strip() for p in delivered_payloads if str(p).strip()]
+                created_items: list[OrderItem] = []
+                for text in cleaned_payloads:
+                    item = OrderItem(
+                        order_id=order.id,
+                        product_id=order.product_id,
+                        stock_id=None,
+                        encrypted_delivered_payload=encrypt_secret(text, self._encryption_key),
+                        unit_price=order.unit_price,
+                    )
+                    session.add(item)
+                    created_items.append(item)
+                await session.flush()
+                for item, text in zip(created_items, cleaned_payloads, strict=True):
+                    decrypted_map[item.id] = text
+
+                if safe_undelivered > 0 and refund_amount > Decimal("0"):
+                    user = (
+                        await session.execute(
+                            select(User).where(User.id == order.user_id).with_for_update()
+                        )
+                    ).scalar_one()
+                    if currency == Currency.USD:
+                        before_balance = _quantize_for_currency(Decimal(user.balance_usd), Currency.USD)
+                        after_balance = _quantize_for_currency(before_balance + refund_amount, Currency.USD)
+                        user.balance_usd = after_balance
+                    else:
+                        before_balance = _quantize_for_currency(Decimal(user.balance_irt), Currency.IRT)
+                        after_balance = _quantize_for_currency(before_balance + refund_amount, Currency.IRT)
+                        user.balance_irt = after_balance
+
+                    product = (
+                        await session.execute(
+                            select(Product).where(Product.id == order.product_id).with_for_update()
+                        )
+                    ).scalar_one()
+                    product.sold_count = max(0, product.sold_count - safe_undelivered)
+                    if (
+                        product.delivery_type == DeliveryType.MANUAL.value
+                        and product.manual_stock_count >= 0
+                    ):
+                        product.manual_stock_count += safe_undelivered
+
+                    session.add(
+                        WalletLedger(
+                            user_id=user.id,
+                            currency=currency.value,
+                            before_balance=before_balance,
+                            change_amount=refund_amount,
+                            after_balance=after_balance,
+                            reference_type=WalletLedgerRefType.ORDER_REFUND.value,
+                            reference_id=order.id,
+                            admin_id=0,
+                            note=f"Partial refund ({safe_undelivered} undelivered) for {order.order_number}",
+                        )
+                    )
+
+                order.status = OrderStatus.COMPLETED.value
+                order.fulfilled_at = now
+                if fulfillment_note and fulfillment_note.strip():
+                    order.fulfillment_note = fulfillment_note.strip()
+                await session.flush()
+                refreshed = (
+                    await session.execute(
+                        select(Order)
+                        .options(selectinload(Order.items))
+                        .where(Order.id == order.id)
+                    )
+                ).scalar_one()
+                return self._to_order_dto(refreshed, decrypted_map=decrypted_map), refund_amount
+
+    async def record_api_order_progress(
+        self,
+        order_id: int,
+        *,
+        fulfillment_note: str,
+        delivered_payloads: Sequence[str] | None = None,
+        mark_completed: bool = False,
+    ) -> OrderDTO:
+        """Update an async API order (e.g. Muse Boost) note, optional receipt items, and completion state."""
+        now = datetime.now(UTC)
+        async with self._session_factory() as session:
+            async with session.begin():
+                order = (
+                    await session.execute(
+                        select(Order)
+                        .options(selectinload(Order.items))
+                        .where(Order.id == order_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if order is None:
+                    raise NotFoundError(f"Order {order_id} not found")
+
+                decrypted_map: dict[int, str] = {}
+                if delivered_payloads:
+                    cleaned = [str(p).strip() for p in delivered_payloads if str(p).strip()]
+                    created_items: list[OrderItem] = []
+                    for text in cleaned:
+                        item = OrderItem(
+                            order_id=order.id,
+                            product_id=order.product_id,
+                            stock_id=None,
+                            encrypted_delivered_payload=encrypt_secret(text, self._encryption_key),
+                            unit_price=order.unit_price,
+                        )
+                        session.add(item)
+                        created_items.append(item)
+                    await session.flush()
+                    for item, text in zip(created_items, cleaned, strict=True):
+                        decrypted_map[item.id] = text
+
+                order.fulfillment_note = fulfillment_note.strip() if fulfillment_note else order.fulfillment_note
+                if mark_completed and order.status not in {OrderStatus.REFUNDED.value, OrderStatus.CANCELLED.value}:
+                    order.status = OrderStatus.COMPLETED.value
+                    order.fulfilled_at = now
+                await session.flush()
+                refreshed = (
+                    await session.execute(
+                        select(Order)
+                        .options(selectinload(Order.items))
+                        .where(Order.id == order.id)
+                    )
+                ).scalar_one()
+                return self._to_order_dto(refreshed, decrypted_map=decrypted_map if decrypted_map else None)
 
     async def cancel_and_refund_order(
         self, order_id: int, admin_id: int, reason: str | None = None

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.bot.middlewares.force_join_mw import validate_force_join_channels_raw
+from app.config import get_settings
 from app.core.constants import (
     FORBIDDEN_MAIN_MENU_FEATURES,
     LANGUAGE_ORDER,
@@ -17,6 +18,12 @@ from app.core.constants import (
 )
 from app.core.exceptions import ValidationError
 from app.services.interfaces import CMSServiceProtocol
+from app.services.muse_service import (
+    DEFAULT_MUSE_BASE_URL,
+    decrypt_muse_api_key,
+    encrypt_muse_api_key,
+    mask_muse_api_key,
+)
 from app.web_admin.deps import (
     AdminPrincipal,
     get_cms_service,
@@ -69,9 +76,14 @@ async def cms_overview(
     buttons = await cms_service.list_buttons()
 
     settings_map: dict[str, str] = {}
+    app_cfg = getattr(request.app.state, "settings", None) or get_settings()
     for sk in SettingKey:
         val = await cms_service.get_setting(sk.value, default="")
-        settings_map[sk.value] = val if val is not None else ""
+        if sk == SettingKey.MUSE_API_KEY:
+            resolved_key = decrypt_muse_api_key(val or "", app_cfg.ENCRYPTION_KEY) or (app_cfg.MUSE_API_KEY or "").strip()
+            settings_map[sk.value] = mask_muse_api_key(resolved_key) if resolved_key else ""
+        else:
+            settings_map[sk.value] = val if val is not None else ""
 
     if prefers_json(request):
         return JSONResponse(
@@ -216,6 +228,16 @@ def _validate_setting_pair(key: str, value: str) -> tuple[str, str]:
         v = v.lower()
     elif k == SettingKey.FORCE_JOIN_CHANNELS.value:
         v = validate_force_join_channels_raw(v)
+    elif k == SettingKey.MUSE_API_BASE_URL.value:
+        v = v.rstrip("/") or DEFAULT_MUSE_BASE_URL
+        if len(v) > 300 or not v.lower().startswith(("https://", "http://")):
+            raise ValidationError("muse_api_base_url must start with https:// or http://")
+    elif k == SettingKey.MUSE_API_KEY.value:
+        if v.lower() in {"clear", "none", "-"}:
+            v = ""
+        elif v:
+            if any(ch.isspace() for ch in v) or len(v) < 8:
+                raise ValidationError("muse_api_key must be at least 8 non-space characters")
     return k, v
 
 
@@ -228,17 +250,26 @@ async def update_app_settings_route(
     """Update one or more runtime application settings."""
     content_type = request.headers.get("content-type", "").lower()
     payload = await request.json() if "application/json" in content_type else dict(await request.form())
+    app_cfg = getattr(request.app.state, "settings", None) or get_settings()
 
     updated_items = []
     if "key" in payload and "value" in payload:
         k, v = _validate_setting_pair(str(payload["key"]), str(payload["value"]))
+        if k == SettingKey.MUSE_API_KEY.value and v:
+            v = encrypt_muse_api_key(v, app_cfg.ENCRYPTION_KEY)
         desc = str(payload.get("description") or "").strip() or None
         dto = await cms_service.set_setting(k, v, description=desc)
         updated_items.append(dto)
     else:
         for sk in SettingKey:
             if sk.value in payload and payload[sk.value] is not None:
-                k, v = _validate_setting_pair(sk.value, str(payload[sk.value]))
+                raw_val = str(payload[sk.value])
+                # Do not overwrite stored Muse API key when the password input is left blank
+                if sk == SettingKey.MUSE_API_KEY and not raw_val.strip():
+                    continue
+                k, v = _validate_setting_pair(sk.value, raw_val)
+                if k == SettingKey.MUSE_API_KEY.value and v:
+                    v = encrypt_muse_api_key(v, app_cfg.ENCRYPTION_KEY)
                 dto = await cms_service.set_setting(k, v)
                 updated_items.append(dto)
 

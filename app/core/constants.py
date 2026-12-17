@@ -209,3 +209,5 @@ class SettingKey(str, Enum):
     GUIDE_URL = "guide_url"
     FORCE_JOIN_ENABLED = "force_join_enabled"
     FORCE_JOIN_CHANNELS = "force_join_channels"
+    MUSE_API_BASE_URL = "muse_api_base_url"
+    MUSE_API_KEY = "muse_api_key"

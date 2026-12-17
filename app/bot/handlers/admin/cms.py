@@ -20,6 +20,7 @@ from app.bot.keyboards.admin_kb import (
     build_cms_menu_kb,
     build_cms_translations_list_kb,
     build_dual_color_picker_kb,
+    build_muse_api_kb,
     build_settings_kb,
     build_ui_button_detail_kb,
     build_ui_buttons_list_kb,
@@ -27,10 +28,18 @@ from app.bot.keyboards.admin_kb import (
 from app.bot.keyboards.common_kb import AdmCB
 from app.bot.middlewares.force_join_mw import validate_force_join_channels_raw
 from app.bot.states import AdminStates
+from app.config import get_settings
 from app.core.constants import COLOR_PALETTE, SUPPORTED_LANGUAGES, SettingKey, is_valid_hex_color
 from app.core.exceptions import ShopBotError, ValidationError
 from app.core.logging import get_logger
 from app.core.security import escape_html
+from app.services.muse_service import (
+    DEFAULT_MUSE_BASE_URL,
+    MuseIntegrationService,
+    decrypt_muse_api_key,
+    encrypt_muse_api_key,
+    mask_muse_api_key,
+)
 
 logger = get_logger(__name__)
 router = Router(name="admin_cms")
@@ -73,6 +82,7 @@ async def _render_settings_view(target: CallbackQuery | Message, data: dict[str,
         guide_url = await cms_service.get_setting(SettingKey.GUIDE_URL.value, "")
         fjoin_en = await cms_service.get_setting(SettingKey.FORCE_JOIN_ENABLED.value, "false")
         fjoin_ch = await cms_service.get_setting(SettingKey.FORCE_JOIN_CHANNELS.value, "")
+        muse_key_raw = await cms_service.get_setting(SettingKey.MUSE_API_KEY.value, "")
     except ShopBotError as exc:
         await safe_edit_or_send(target, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="cms", act="menu"))
         return
@@ -81,6 +91,12 @@ async def _render_settings_view(target: CallbackQuery | Message, data: dict[str,
     fjoin_on = str(fjoin_en).strip().lower() in {"true", "1", "yes", "on"}
     guide_display = escape_html(guide_url) if guide_url else "Not set"
     fjoin_ch_display = escape_html(fjoin_ch) if fjoin_ch else "Not set"
+    cfg = data.get("settings") or get_settings()
+    resolved_muse_key = (
+        decrypt_muse_api_key(muse_key_raw or "", cfg.ENCRYPTION_KEY)
+        or (cfg.MUSE_API_KEY or "").strip()
+    )
+    muse_display = mask_muse_api_key(resolved_muse_key)
     text = (
         f"⚙️ <b>Application Settings</b>\n\n"
         f"🛠 Maintenance Mode: <b>{'ON' if maint_on else 'OFF'}</b>\n"
@@ -88,13 +104,54 @@ async def _render_settings_view(target: CallbackQuery | Message, data: dict[str,
         f"📣 Required Channel(s): <code>{fjoin_ch_display}</code>\n"
         f"📌 Pinned Products Limit: <b>{escape_html(pin_lim or '4')}</b>\n"
         f"⚠️ Default Low-Stock Threshold: <b>{escape_html(low_stk or '5')}</b>\n"
-        f"📖 Guide URL: <code>{guide_display}</code>"
+        f"📖 Guide URL: <code>{guide_display}</code>\n"
+        f"🎵 Muse Partner API Key: <code>{escape_html(muse_display)}</code>"
     )
     await safe_edit_or_send(
         target,
         text,
         reply_markup=build_settings_kb(maintenance_on=maint_on, force_join_on=fjoin_on),
     )
+
+
+def _get_muse_integration(data: dict[str, Any]) -> MuseIntegrationService:
+    existing = data.get("muse_service")
+    if isinstance(existing, MuseIntegrationService):
+        return existing
+    session_factory = data.get("session_factory")
+    if session_factory is None:
+        cms = data.get("cms_service")
+        session_factory = getattr(cms, "_session_factory", None)
+    return MuseIntegrationService(session_factory=session_factory, settings=data.get("settings") or get_settings())
+
+
+async def _render_muse_api_view(target: CallbackQuery | Message, data: dict[str, Any]) -> None:
+    muse = _get_muse_integration(data)
+    summary = await muse.get_status_summary()
+    health_str = "🟢 Online" if summary["health_ok"] else "🔴 Unreachable"
+    lines = [
+        "🎵 <b>MusePromote Partner API</b>",
+        "",
+        f"🌐 Base URL: <code>{escape_html(summary['base_url'])}</code>",
+        f"🔑 API Key: <code>{escape_html(summary['masked_key'])}</code>",
+        f"💓 Health: {health_str}",
+    ]
+    bal = summary.get("balance")
+    if bal is not None:
+        lines.extend(
+            [
+                "",
+                f"👤 Partner Account: <code>{escape_html(str(bal.username or bal.user_id))}</code>",
+                f"💎 Remaining Chances: <b>{bal.chances}</b>",
+                f"📦 Ready Capacity: <b>{bal.chances // 2}</b>× 1B accounts | <b>{bal.chances // 20}</b>× 31B accounts | <b>{bal.chances}</b>× Boosts",
+            ]
+        )
+    elif summary.get("error"):
+        lines.append(f"\n⚠️ Status Detail: <code>{escape_html(str(summary['error'])[:250])}</code>")
+    elif not summary["configured"]:
+        lines.append("\nℹ️ Tap <b>🔑 Set Muse API Key</b> below to connect your MusePromote API key.")
+
+    await safe_edit_or_send(target, "\n".join(lines), reply_markup=build_muse_api_kb())
 
 
 @router.callback_query(AdmCB.filter((F.sec == "cms") & (F.act == "menu")))
@@ -284,6 +341,43 @@ async def msg_cms_text_save(message: Message, state: FSMContext, **data: Any) ->
             await cms_service.set_setting(SettingKey.FORCE_JOIN_CHANNELS.value, cleaned)
             await state.clear()
             await _render_settings_view(message, data)
+            return
+
+        if mode == "muse_api_key":
+            # Best-effort delete the admin's chat message containing the raw secret API key
+            try:
+                await message.delete()
+            except Exception:
+                pass
+            if raw.lower() in {"clear", "none", "-"}:
+                stored = ""
+            else:
+                if any(ch.isspace() for ch in raw) or len(raw) < 8:
+                    await safe_edit_or_send(
+                        message,
+                        "❌ Invalid API key format. Send the exact key from MusePromote (no spaces), or <code>clear</code>.",
+                        reply_markup=build_admin_cancel_kb(sec="set", act="muse"),
+                    )
+                    return
+                cfg = data.get("settings") or get_settings()
+                stored = encrypt_muse_api_key(raw, cfg.ENCRYPTION_KEY)
+            await cms_service.set_setting(SettingKey.MUSE_API_KEY.value, stored)
+            await state.clear()
+            await _render_muse_api_view(message, data)
+            return
+
+        if mode == "muse_api_base_url":
+            new_url = DEFAULT_MUSE_BASE_URL if raw.lower() in {"default", "reset", "clear", "-"} else raw.rstrip("/")
+            if not new_url.lower().startswith(("https://", "http://")) or any(ch.isspace() for ch in new_url):
+                await safe_edit_or_send(
+                    message,
+                    "❌ Invalid Base URL. Expected <code>https://mwhrnueow.click</code>.",
+                    reply_markup=build_admin_cancel_kb(sec="set", act="muse"),
+                )
+                return
+            await cms_service.set_setting(SettingKey.MUSE_API_BASE_URL.value, new_url)
+            await state.clear()
+            await _render_muse_api_view(message, data)
             return
 
         if mode == "upsert":
@@ -493,4 +587,97 @@ async def cb_settings_guide_url_prompt(callback: CallbackQuery, state: FSMContex
         f"Current: <code>{escape_html(curr or 'Not set')}</code>\n\n"
         f"Send a valid <code>https://...</code> URL (or <code>clear</code> to remove):",
         reply_markup=build_admin_cancel_kb(sec="set", act="list"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "muse")))
+async def cb_settings_muse_view(callback: CallbackQuery, state: FSMContext, **data: Any) -> None:
+    await state.clear()
+    await _render_muse_api_view(callback, data)
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "muse_key")))
+async def cb_settings_muse_key_prompt(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(AdminStates.waiting_cms_text)
+    await state.update_data(cms_mode="muse_api_key")
+    await safe_edit_or_send(
+        callback,
+        "🔑 <b>Set MusePromote Partner API Key</b>\n\n"
+        "Send your <code>X-API-Key</code> value (your message will be deleted automatically and stored encrypted).\n"
+        "Send <code>clear</code> to remove the stored key:",
+        reply_markup=build_admin_cancel_kb(sec="set", act="muse"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "muse_url")))
+async def cb_settings_muse_url_prompt(callback: CallbackQuery, state: FSMContext, **data: Any) -> None:
+    muse = _get_muse_integration(data)
+    base_url, _ = await muse.resolve_config()
+    await state.set_state(AdminStates.waiting_cms_text)
+    await state.update_data(cms_mode="muse_api_base_url")
+    await safe_edit_or_send(
+        callback,
+        f"🌐 <b>Set Muse Partner API Base URL</b>\n\n"
+        f"Current: <code>{escape_html(base_url)}</code>\n\n"
+        f"Send new URL (e.g. <code>{DEFAULT_MUSE_BASE_URL}</code>) or <code>default</code>:",
+        reply_markup=build_admin_cancel_kb(sec="set", act="muse"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "muse_red")))
+async def cb_settings_muse_redemptions(callback: CallbackQuery, **data: Any) -> None:
+    muse = _get_muse_integration(data)
+    client = await muse.get_client()
+    try:
+        items = await client.list_redemptions(limit=10)
+    except Exception as exc:
+        await safe_edit_or_send(
+            callback,
+            f"⚠️ Could not fetch redemptions: <code>{escape_html(str(exc)[:250])}</code>",
+            reply_markup=build_admin_back_kb(sec="set", act="muse", label="🔙 Back to Muse API"),
+        )
+        return
+
+    lines = ["📋 <b>Recent Muse Redemptions (Last 10)</b>\n"]
+    if not items:
+        lines.append("No redemptions found.")
+    for r in items:
+        lines.append(
+            f"• <b>#{r.redemption_id}</b> | {escape_html(r.product_name or f'prod:{r.product_id}')} "
+            f"({r.chances_spent} ch) | <code>{escape_html(r.status)}</code>\n"
+            f"  <code>{escape_html((r.credential or '')[:80])}</code>"
+        )
+    await safe_edit_or_send(
+        callback,
+        "\n".join(lines)[:3900],
+        reply_markup=build_admin_back_kb(sec="set", act="muse", label="🔙 Back to Muse API"),
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "set") & (F.act == "muse_bst")))
+async def cb_settings_muse_boosts(callback: CallbackQuery, **data: Any) -> None:
+    muse = _get_muse_integration(data)
+    client = await muse.get_client()
+    try:
+        items = await client.list_boosts(limit=10)
+    except Exception as exc:
+        await safe_edit_or_send(
+            callback,
+            f"⚠️ Could not fetch boosts: <code>{escape_html(str(exc)[:250])}</code>",
+            reply_markup=build_admin_back_kb(sec="set", act="muse", label="🔙 Back to Muse API"),
+        )
+        return
+
+    lines = ["⚡ <b>Recent Muse Boosts (Last 10)</b>\n"]
+    if not items:
+        lines.append("No boosts found.")
+    for b in items:
+        lines.append(
+            f"• <b>#{b.boost_id}</b> | Code: <code>{escape_html(b.invite_code)}</code> | "
+            f"<b>{b.completed_uses}/{b.uses}</b> | <code>{escape_html(b.status)}</code>"
+        )
+    await safe_edit_or_send(
+        callback,
+        "\n".join(lines)[:3900],
+        reply_markup=build_admin_back_kb(sec="set", act="muse", label="🔙 Back to Muse API"),
     )

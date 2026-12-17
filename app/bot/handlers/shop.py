@@ -52,6 +52,12 @@ from app.database.models import AppSetting
 from app.locales.i18n import TranslationService
 from app.services.dtos import OrderDTO, ProductDetailDTO, PurchaseRequestDTO, UserDTO
 from app.services.interfaces import CMSServiceProtocol, ShopServiceProtocol
+from app.services.muse_service import (
+    MuseIntegrationService,
+    detect_muse_product_spec,
+    extract_muse_boost_id,
+    validate_muse_invite_code,
+)
 
 logger = get_logger(__name__)
 
@@ -254,7 +260,9 @@ async def _render_product_card(
     usd_unit = await shop_service.calculate_unit_price(product.id, selected_qty, Currency.USD)
     price_parts = [f"<b>{format_usd(usd_unit)}</b>"]
     irt_unit: Decimal | None = None
-    if lang == "fa" and product.price_irt is not None:
+    if lang == "fa" and product.price_irt is not None and (
+        product.price_irt > Decimal("0") or product.price_usd <= Decimal("0")
+    ):
         irt_unit = await shop_service.calculate_unit_price(product.id, selected_qty, Currency.IRT)
         price_parts.append(f"<b>{format_irt(irt_unit)} تومان</b>")
     price_line = " / ".join(price_parts)
@@ -567,12 +575,58 @@ async def msg_custom_qty_input(
 def _product_requires_manual_input(product: ProductDetailDTO) -> bool:
     if product.delivery_type != DeliveryType.MANUAL:
         return False
+    muse_spec = detect_muse_product_spec(product)
+    if muse_spec is not None:
+        return muse_spec.mode == "boost"
     has_key = bool(product.manual_prompt_key and product.manual_prompt_key.strip())
     has_prompts = bool(
         product.manual_prompts_json
         and any(str(v).strip() for v in product.manual_prompts_json.values())
     )
     return has_key or has_prompts
+
+
+def _resolve_muse_service(
+    muse_service: MuseIntegrationService | None,
+    shop_service: ShopServiceProtocol,
+    settings: Settings | None,
+) -> MuseIntegrationService:
+    if muse_service is not None:
+        return muse_service
+    session_factory = getattr(shop_service, "_session_factory", None)
+    return MuseIntegrationService(session_factory=session_factory, settings=settings)
+
+
+def _format_muse_boost_queued_text(
+    *,
+    order: OrderDTO,
+    boost_id: int,
+    invite_code: str,
+    uses: int,
+    status: str,
+    lang: str,
+) -> str:
+    if lang == "fa":
+        return (
+            f"⚡ <b>سفارش Muse Boost در صف اجرا قرار گرفت!</b>\n\n"
+            f"🧾 شماره سفارش: <code>{escape_html(order.order_number)}</code>\n"
+            f"🆔 شناسه بوست: <code>#{boost_id}</code>\n"
+            f"🔑 کد دعوت: <code>{escape_html(invite_code)}</code>\n"
+            f"📊 تعداد: <b>{uses}× Boost (1B)</b>\n"
+            f"📌 وضعیت: <code>{escape_html(status)}</code>\n\n"
+            f"⏱ بوست‌ها معمولاً ظرف حدود ۱ دقیقه ثبت و تکمیل می‌شوند. "
+            f"به محض تکمیل به شما اطلاع می‌دهیم و هر زمان از بخش «سفارش‌های من» می‌توانید وضعیت زنده آن را ببینید."
+        )
+    return (
+        f"⚡ <b>Muse Boost Queued!</b>\n\n"
+        f"🧾 Order: <code>{escape_html(order.order_number)}</code>\n"
+        f"🆔 Boost ID: <code>#{boost_id}</code>\n"
+        f"🔑 Invite Code: <code>{escape_html(invite_code)}</code>\n"
+        f"📊 Uses: <b>{uses}× Boost (1B)</b>\n"
+        f"📌 Status: <code>{escape_html(status)}</code>\n\n"
+        f"⏱ Boosts are normally submitted within ~1 minute. You will be notified once completed, "
+        f"or check live status anytime in Order History."
+    )
 
 
 def _build_manual_prompt_kb(
@@ -606,8 +660,9 @@ async def cb_purchase_product(
     shop_service: ShopServiceProtocol,
     cms_service: CMSServiceProtocol | None = None,
     settings: Settings | None = None,
+    muse_service: MuseIntegrationService | None = None,
 ) -> None:
-    """Execute atomic wallet purchase and deliver credentials or prompt for manual input first."""
+    """Execute atomic wallet purchase and deliver credentials (or Muse API redeem/boost) cleanly."""
     fsm_data = await state.get_data()
     if fsm_data.get("shop_prod_id") == callback_data.id:
         selected_qty = int(fsm_data.get("shop_qty", 1))
@@ -622,14 +677,125 @@ async def cb_purchase_product(
         await callback.answer(exc.message[:190], show_alert=True)
         return
 
-    # For manual products requiring activation details (e.g. Gmail / 2FA), collect and
-    # validate customer input BEFORE deducting wallet balance or creating the order.
+    muse_spec = detect_muse_product_spec(product)
+
+    # Muse Partner API instant account redemption (POST /v1/redeem — 1 call per account with unique idempotency_key)
+    if muse_spec is not None and muse_spec.mode == "redeem":
+        if user.is_blocked:
+            await callback.answer("Account is blocked.", show_alert=True)
+            return
+        if not product.is_active:
+            await callback.answer("Product is currently unavailable.", show_alert=True)
+            return
+        if selected_qty > muse_spec.max_qty:
+            msg = (
+                f"حداکثر تعداد در هر سفارش {muse_spec.max_qty} عدد است."
+                if lang == "fa"
+                else f"Maximum {muse_spec.max_qty} per order."
+            )
+            await callback.answer(msg[:190], show_alert=True)
+            return
+        if product.manual_stock_count != -1 and product.manual_stock_count < selected_qty:
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_stock", lang, available=max(0, product.manual_stock_count)),
+                show_alert=True,
+            )
+            return
+        try:
+            unit_price = await shop_service.calculate_unit_price(product.id, selected_qty, currency)
+        except (ValidationError, NotFoundError) as exc:
+            await callback.answer(exc.message[:190], show_alert=True)
+            return
+        total_cost = unit_price * selected_qty
+        available_balance = user.balance_irt if currency == Currency.IRT else user.balance_usd
+        if available_balance < total_cost:
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_balance", lang),
+                show_alert=True,
+            )
+            return
+
+        active_muse = _resolve_muse_service(muse_service, shop_service, settings)
+        try:
+            outcome = await active_muse.fulfill_order(
+                shop_service=shop_service,
+                user=user,
+                product=product,
+                spec=muse_spec,
+                quantity=selected_qty,
+                currency=currency,
+                lang=lang,
+                bot=callback.bot,
+                settings=settings,
+            )
+        except InsufficientStockError as exc:
+            avail = exc.details.get("available", 0)
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_stock", lang, available=avail),
+                show_alert=True,
+            )
+            return
+        except InsufficientBalanceError:
+            await callback.answer(
+                await i18n.get_text("shop.insufficient_balance", lang),
+                show_alert=True,
+            )
+            return
+        except (UserBlockedError, ValidationError, NotFoundError) as exc:
+            await callback.answer(exc.message[:190], show_alert=True)
+            return
+
+        await state.update_data(shop_prod_id=product.id, shop_qty=1)
+        post_kb = build_post_purchase_kb(
+            category_id=product.category_id,
+            order_history_text=await i18n.get_text("btn.order_history", lang),
+            back_text=await i18n.get_text("btn.back", lang),
+            main_menu_text=await i18n.get_text("btn.main_menu", lang),
+        )
+        total_str = format_currency_amount(
+            outcome.order.total_amount, outcome.order.currency, lang_code=lang
+        )
+        items_escaped = escape_html("\n\n".join(outcome.delivered_items))
+        text = await i18n.get_text(
+            "shop.order_completed_auto",
+            lang,
+            order_number=escape_html(outcome.order.order_number),
+            total=escape_html(total_str),
+            items=items_escaped,
+        )
+        if outcome.refunded_units > 0:
+            ref_str = format_currency_amount(outcome.refunded_amount, outcome.order.currency, lang_code=lang)
+            if lang == "fa":
+                text += (
+                    f"\n\n⚠️ <b>توجه:</b> از {selected_qty} اکانت درخواستی، "
+                    f"<b>{len(outcome.delivered_items)}</b> اکانت تحویل شد و مبلغ <b>{outcome.refunded_units}</b> عدد "
+                    f"(<b>{escape_html(ref_str)}</b>) به‌صورت خودکار به کیف پول شما برگشت داده شد."
+                )
+            else:
+                text += (
+                    f"\n\n⚠️ <b>Notice:</b> Delivered <b>{len(outcome.delivered_items)}/{selected_qty}</b> accounts. "
+                    f"Refunded <b>{outcome.refunded_units}</b> unit(s) (<b>{escape_html(ref_str)}</b>) automatically."
+                )
+        await _safe_edit_or_send(callback, text, reply_markup=post_kb)
+        await callback.answer()
+        return
+
+    # For manual products requiring activation details (e.g. Gmail / 2FA or Muse Boost invite_code),
+    # collect and validate customer input BEFORE deducting wallet balance or creating the order.
     if _product_requires_manual_input(product):
         if user.is_blocked:
             await callback.answer("Account is blocked.", show_alert=True)
             return
         if not product.is_active:
             await callback.answer("Product is currently unavailable.", show_alert=True)
+            return
+        if muse_spec is not None and selected_qty > muse_spec.max_qty:
+            msg = (
+                f"حداکثر تعداد مجاز در هر سفارش بوست {muse_spec.max_qty} عدد است."
+                if lang == "fa"
+                else f"Maximum boost uses per order is {muse_spec.max_qty}."
+            )
+            await callback.answer(msg[:190], show_alert=True)
             return
         if product.manual_stock_count != -1 and product.manual_stock_count < selected_qty:
             await callback.answer(
@@ -677,6 +843,13 @@ async def cb_purchase_product(
                 guide_url=guide_url,
                 guide_label=guide_label,
             )
+        elif muse_spec is not None and muse_spec.mode == "boost":
+            prompt_body = (
+                "⚡ لطفاً <b>کد دعوت ۶ کاراکتری (invite_code)</b> اکانت Muse خود را ارسال کنید (فقط حروف انگلیسی و عدد، مثال: <code>ABC123</code>):"
+                if lang == "fa"
+                else "⚡ Please send your <b>6-character Muse invite code</b> (<code>A-Z</code>, <code>0-9</code>, e.g. <code>ABC123</code>):"
+            )
+            guide_kb = None
         else:
             prompt_body = await i18n.get_text("shop.manual_input_prompt", lang)
             guide_kb = (
@@ -783,8 +956,9 @@ async def msg_manual_fulfillment_input(
     i18n: TranslationService,
     shop_service: ShopServiceProtocol,
     settings: Settings | None = None,
+    muse_service: MuseIntegrationService | None = None,
 ) -> None:
-    """Validate activation details (including Gmail/format filter), then commit manual order."""
+    """Validate activation details (Gmail/format or Muse Boost invite_code), then commit order."""
     raw_input = (message.text or message.caption or "").strip()
     fsm_data = await state.get_data()
     pending = fsm_data.get("manual_pending_purchase")
@@ -804,6 +978,85 @@ async def msg_manual_fulfillment_input(
             await state.set_state(None)
             await state.update_data(manual_pending_purchase=None)
             await message.answer(escape_html(exc.message), parse_mode=ParseMode.HTML)
+            return
+
+        muse_spec = detect_muse_product_spec(product)
+        if muse_spec is not None and muse_spec.mode == "boost":
+            ok_code, norm_code, code_err_html, _ = validate_muse_invite_code(raw_input, lang=lang)
+            if not ok_code or not norm_code:
+                cancel_text = await i18n.get_text("btn.cancel", lang)
+                retry_kb = _build_manual_prompt_kb(
+                    product_id=product.id,
+                    guide_kb=None,
+                    cancel_text=cancel_text,
+                )
+                await message.answer(
+                    code_err_html or "❌ Invalid invite code.",
+                    reply_markup=retry_kb,
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+
+            active_muse = _resolve_muse_service(muse_service, shop_service, settings)
+            try:
+                outcome = await active_muse.fulfill_order(
+                    shop_service=shop_service,
+                    user=user,
+                    product=product,
+                    spec=muse_spec,
+                    quantity=quantity,
+                    currency=currency,
+                    lang=lang,
+                    invite_code=norm_code,
+                    bot=message.bot,
+                    settings=settings,
+                )
+            except InsufficientStockError as exc:
+                await state.set_state(None)
+                await state.update_data(manual_pending_purchase=None)
+                avail = exc.details.get("available", 0)
+                await message.answer(
+                    await i18n.get_text("shop.insufficient_stock", lang, available=avail),
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            except InsufficientBalanceError:
+                await state.set_state(None)
+                await state.update_data(manual_pending_purchase=None)
+                await message.answer(
+                    await i18n.get_text("shop.insufficient_balance", lang),
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            except (UserBlockedError, ValidationError, NotFoundError) as exc:
+                await state.set_state(None)
+                await state.update_data(manual_pending_purchase=None)
+                await message.answer(escape_html(exc.message), parse_mode=ParseMode.HTML)
+                return
+
+            await state.set_state(None)
+            await state.update_data(
+                manual_pending_purchase=None,
+                manual_order_id=None,
+                shop_prod_id=product_id,
+                shop_qty=1,
+            )
+            post_kb = build_post_purchase_kb(
+                category_id=category_id,
+                order_history_text=await i18n.get_text("btn.order_history", lang),
+                back_text=await i18n.get_text("btn.back", lang),
+                main_menu_text=await i18n.get_text("btn.main_menu", lang),
+            )
+            br = outcome.boost_result
+            boost_text = _format_muse_boost_queued_text(
+                order=outcome.order,
+                boost_id=br.boost_id if br else 0,
+                invite_code=br.invite_code if br else norm_code,
+                uses=br.uses if br else quantity,
+                status=br.status if br else "queued",
+                lang=lang,
+            )
+            await message.answer(boost_text, reply_markup=post_kb, parse_mode=ParseMode.HTML)
             return
 
         is_valid, err_html, _err_plain = validate_manual_fulfillment_input(
@@ -975,8 +1228,10 @@ async def cb_order_detail(
     lang: str,
     i18n: TranslationService,
     shop_service: ShopServiceProtocol,
+    settings: Settings | None = None,
+    muse_service: MuseIntegrationService | None = None,
 ) -> None:
-    """Display a single order owned by the user, decrypting delivered items cleanly."""
+    """Display a single order owned by the user, refreshing live Muse Boost status if queued."""
     try:
         order = await shop_service.get_order_detail(callback_data.id, decrypt_items=True)
     except NotFoundError:
@@ -986,6 +1241,15 @@ async def cb_order_detail(
     if order.user_id != user.id:
         await callback.answer("⛔ Unauthorized", show_alert=True)
         return
+
+    if order.status == OrderStatus.PENDING_FULFILLMENT and extract_muse_boost_id(order.fulfillment_note):
+        active_muse = _resolve_muse_service(muse_service, shop_service, settings)
+        refreshed = await active_muse.sync_boost_order_status(order, shop_service)
+        if refreshed.id == order.id:
+            try:
+                order = await shop_service.get_order_detail(order.id, decrypt_items=True)
+            except Exception:
+                order = refreshed
 
     total_str = format_currency_amount(
         order.total_amount, order.currency, lang_code=lang
