@@ -35,13 +35,14 @@ router = APIRouter(tags=["admin-orders"])
 async def orders_list_view(
     request: Request,
     status: str = "all",
+    product_id: str = "",
     q: str = "",
     limit: int = 50,
     offset: int = 0,
     admin: AdminPrincipal = Depends(require_admin_csrf),
     shop_service: ShopServiceProtocol = Depends(get_shop_service),
 ) -> Response:
-    """List or search customer orders by status, email/Gmail, order number, or user."""
+    """List or search customer orders by status, product, email/Gmail, order number, or user."""
     status_clean = status.strip().lower()
     query_str = q.strip()
     parsed_status: OrderStatus | None = None
@@ -50,12 +51,20 @@ async def orders_list_view(
             raise ValidationError(f"Invalid order status filter '{status}'")
         parsed_status = OrderStatus(status_clean)
 
+    parsed_product_id: int | None = None
+    pid_raw = product_id.strip()
+    if pid_raw and pid_raw != "0" and pid_raw.lower() != "all":
+        if not pid_raw.isdigit():
+            raise ValidationError(f"Invalid product_id filter '{product_id}'")
+        parsed_product_id = int(pid_raw)
+
     safe_limit = max(1, min(limit, 200))
     safe_offset = max(0, offset)
     if query_str:
         try:
             orders = await shop_service.list_orders(
                 status=parsed_status,
+                product_id=parsed_product_id,
                 limit=safe_limit,
                 offset=safe_offset,
                 search=query_str,
@@ -70,22 +79,72 @@ async def orders_list_view(
             orders = [
                 o
                 for o in all_orders
-                if q_low in (o.fulfillment_input or "").lower()
-                or q_low in (o.fulfillment_note or "").lower()
-                or q_low in (o.order_number or "").lower()
+                if (parsed_product_id is None or o.product_id == parsed_product_id)
+                and (
+                    q_low in (o.fulfillment_input or "").lower()
+                    or q_low in (o.fulfillment_note or "").lower()
+                    or q_low in (o.order_number or "").lower()
+                )
             ][safe_offset : safe_offset + safe_limit]
     else:
-        orders = await shop_service.list_orders(
-            status=parsed_status,
-            limit=safe_limit,
-            offset=safe_offset,
-        )
+        try:
+            orders = await shop_service.list_orders(
+                status=parsed_status,
+                product_id=parsed_product_id,
+                limit=safe_limit,
+                offset=safe_offset,
+            )
+        except TypeError:
+            all_orders = await shop_service.list_orders(
+                status=parsed_status,
+                limit=200,
+                offset=0,
+            )
+            if parsed_product_id is not None:
+                all_orders = [o for o in all_orders if o.product_id == parsed_product_id]
+            orders = all_orders[safe_offset : safe_offset + safe_limit]
+
+    try:
+        all_products = await shop_service.list_products(active_only=False)
+    except Exception:
+        all_products = []
+
+    product_counts: dict[int, int] = {}
+    counts_fn = getattr(shop_service, "get_order_counts_by_product", None)
+    if callable(counts_fn):
+        try:
+            product_counts = await counts_fn(status=parsed_status)
+        except Exception:
+            product_counts = {}
+
+    product_titles: dict[int, str] = {}
+    product_filters: list[dict[str, object]] = []
+    for p in all_products:
+        title = (p.titles_json.get("fa") or p.titles_json.get("en") or p.slug).strip()
+        emoji = (p.color_emoji or "").strip()
+        display = title if (emoji and title.startswith(emoji)) else f"{emoji} {title}".strip()
+        product_titles[p.id] = display
+        cnt = product_counts.get(p.id, 0)
+        if p.is_active or cnt > 0 or p.id == parsed_product_id:
+            product_filters.append(
+                {
+                    "id": p.id,
+                    "slug": p.slug,
+                    "title": display,
+                    "count": cnt,
+                    "is_active": p.is_active,
+                }
+            )
+    total_orders_count = sum(product_counts.values()) if product_counts else len(orders)
 
     if prefers_json(request):
         return JSONResponse(
             {
                 "status_filter": status_clean,
+                "product_id_filter": parsed_product_id,
                 "query": query_str,
+                "total_orders_count": total_orders_count,
+                "product_filters": product_filters,
                 "orders": [o.model_dump(mode="json") for o in orders],
             }
         )
@@ -96,9 +155,13 @@ async def orders_list_view(
         {
             "active_nav": "orders",
             "status_filter": status_clean,
+            "product_id_filter": parsed_product_id,
             "search_query": query_str,
             "orders": orders,
             "order_statuses": [s.value for s in OrderStatus],
+            "product_filters": product_filters,
+            "product_titles": product_titles,
+            "total_orders_count": total_orders_count,
         },
         admin=admin,
     )

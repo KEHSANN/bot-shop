@@ -763,39 +763,126 @@ def build_dual_color_picker_kb(sec: str, target_id: int) -> InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _short_product_label(p: ProductDTO, *, count: int | None = None, selected: bool = False, max_len: int = 28) -> str:
+    """Format a compact product filter button label with emoji and optional order count."""
+    raw_title = (p.titles_json.get("fa") or p.titles_json.get("en") or p.slug).strip()
+    emoji = (p.color_emoji or "").strip()
+    base = raw_title if (emoji and raw_title.startswith(emoji)) else f"{emoji} {raw_title}".strip()
+    prefix = "✅ " if selected else ""
+    suffix = f" ({count})" if count is not None else ""
+    budget = max(8, max_len - len(prefix) - len(suffix))
+    if len(base) > budget:
+        base = base[: budget - 1].rstrip() + "…"
+    return f"{prefix}{base}{suffix}"
+
+
 def build_orders_list_kb(
     orders: Sequence[OrderDTO],
     *,
     filter_act: str = "list",
     back_cb: str | None = None,
     back_label: str | None = None,
+    products: Sequence[ProductDTO] | None = None,
+    product_counts: dict[int, int] | None = None,
+    selected_product_id: int = 0,
+    page: int = 0,
+    has_next: bool = False,
 ) -> InlineKeyboardMarkup:
-    """Build inline list of orders with status filter tabs and email search shortcut."""
+    """Build inline list of orders with status filter tabs, dynamic per-product filters, and email search."""
+    pending_label = "✅ ⏳ Pending Manual" if filter_act == "pending" else "⏳ Pending Manual"
+    all_status_label = "✅ 📋 All Orders" if filter_act == "list" else "📋 All Orders"
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
-                text="⏳ Pending Manual",
-                callback_data=AdmCB(sec="ord", act="pending", page=0).pack(),
+                text=pending_label,
+                callback_data=AdmCB(sec="ord", act="pending", id=selected_product_id, page=0).pack(),
             ),
             InlineKeyboardButton(
-                text="📋 All Orders",
-                callback_data=AdmCB(sec="ord", act="list", page=0).pack(),
+                text=all_status_label,
+                callback_data=AdmCB(sec="ord", act="list", id=selected_product_id, page=0).pack(),
             ),
         ],
+    ]
+
+    product_map: dict[int, ProductDTO] = {}
+    if products:
+        counts = product_counts if product_counts is not None else {}
+        for p in products:
+            product_map[p.id] = p
+
+        visible_prods = [
+            p
+            for p in products
+            if p.is_active or counts.get(p.id, 0) > 0 or p.id == selected_product_id
+        ]
+        if visible_prods:
+            total_cnt = sum(counts.values()) if product_counts is not None else None
+            all_prod_mark = "✅ " if selected_product_id == 0 else ""
+            all_prod_suffix = f" ({total_cnt})" if total_cnt is not None else ""
+            filter_buttons: list[InlineKeyboardButton] = [
+                InlineKeyboardButton(
+                    text=f"{all_prod_mark}🌐 کل سفارشات{all_prod_suffix}",
+                    callback_data=AdmCB(sec="ord", act=filter_act, id=0, page=0).pack(),
+                )
+            ]
+
+            overflow = len(visible_prods) > 7
+            shown_prods = list(visible_prods[:5]) if overflow else list(visible_prods)
+            if overflow and selected_product_id and all(p.id != selected_product_id for p in shown_prods):
+                sel_obj = product_map.get(selected_product_id)
+                if sel_obj is not None:
+                    shown_prods[-1] = sel_obj
+
+            for p in shown_prods:
+                cnt = counts.get(p.id, 0) if product_counts is not None else None
+                filter_buttons.append(
+                    InlineKeyboardButton(
+                        text=_short_product_label(
+                            p,
+                            count=cnt,
+                            selected=(selected_product_id == p.id),
+                        ),
+                        callback_data=AdmCB(sec="ord", act=filter_act, id=p.id, page=0).pack(),
+                    )
+                )
+
+            if overflow:
+                filter_buttons.append(
+                    InlineKeyboardButton(
+                        text=f"📂 همه محصولات ({len(visible_prods)})…",
+                        callback_data=AdmCB(
+                            sec="ord",
+                            act="pfilter",
+                            id=(1 if filter_act == "pending" else 0),
+                            page=0,
+                        ).pack(),
+                    )
+                )
+
+            for i in range(0, len(filter_buttons), 2):
+                rows.append(filter_buttons[i : i + 2])
+
+    rows.append(
         [
             InlineKeyboardButton(
                 text="🔍 Search by Email / Order",
                 callback_data=AdmCB(sec="ord", act="search").pack(),
             )
-        ],
-    ]
+        ]
+    )
+
     for o in orders:
         icon = (
             "⏳"
             if o.status in {OrderStatus.PENDING_FULFILLMENT, OrderStatus.PENDING_INPUT}
             else ("✅" if o.status == OrderStatus.COMPLETED else "💸")
         )
-        label = f"{icon} {o.order_number} | x{o.quantity} | {o.total_amount:.2f} {o.currency.value}"
+        prod_emoji = ""
+        if selected_product_id == 0 and o.product_id in product_map:
+            pe = (product_map[o.product_id].color_emoji or "").strip()
+            if pe:
+                prod_emoji = f"{pe} "
+        label = f"{icon} {prod_emoji}{o.order_number} | x{o.quantity} | {o.total_amount:.2f} {o.currency.value}"
         rows.append(
             [
                 InlineKeyboardButton(
@@ -804,11 +891,75 @@ def build_orders_list_kb(
                 )
             ]
         )
+
+    if page > 0 or has_next:
+        nav_row: list[InlineKeyboardButton] = []
+        if page > 0:
+            nav_row.append(
+                InlineKeyboardButton(
+                    text="⬅️ Prev",
+                    callback_data=AdmCB(sec="ord", act=filter_act, id=selected_product_id, page=page - 1).pack(),
+                )
+            )
+        if has_next:
+            nav_row.append(
+                InlineKeyboardButton(
+                    text="Next ➡️",
+                    callback_data=AdmCB(sec="ord", act=filter_act, id=selected_product_id, page=page + 1).pack(),
+                )
+            )
+        rows.append(nav_row)
+
     rows.append(
         [
             InlineKeyboardButton(
                 text=back_label or "🔙 Back to Catalog Menu",
                 callback_data=back_cb or AdmCB(sec="cat", act="menu").pack(),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_order_product_filter_kb(
+    products: Sequence[ProductDTO],
+    product_counts: dict[int, int] | None = None,
+    *,
+    filter_act: str = "list",
+    selected_product_id: int = 0,
+) -> InlineKeyboardMarkup:
+    """Build full per-product order filter selector keyboard (scales to any number of products)."""
+    counts = product_counts if product_counts is not None else {}
+    total_cnt = sum(counts.values()) if product_counts is not None else None
+    all_suffix = f" ({total_cnt})" if total_cnt is not None else ""
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=f"{'✅ ' if selected_product_id == 0 else ''}🌐 کل سفارشات (All Products){all_suffix}",
+                callback_data=AdmCB(sec="ord", act=filter_act, id=0, page=0).pack(),
+            )
+        ]
+    ]
+    visible_prods = [
+        p
+        for p in products
+        if p.is_active or counts.get(p.id, 0) > 0 or p.id == selected_product_id
+    ]
+    for p in visible_prods[:40]:
+        cnt = counts.get(p.id, 0) if product_counts is not None else None
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=_short_product_label(p, count=cnt, selected=(selected_product_id == p.id), max_len=52),
+                    callback_data=AdmCB(sec="ord", act=filter_act, id=p.id, page=0).pack(),
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="🔙 Back to Orders",
+                callback_data=AdmCB(sec="ord", act=filter_act, id=selected_product_id, page=0).pack(),
             )
         ]
     )
@@ -1893,6 +2044,7 @@ __all__ = [
     "build_lootpaglu_products_kb",
     "build_muse_api_kb",
     "build_order_detail_kb",
+    "build_order_product_filter_kb",
     "build_orders_list_kb",
     "build_payment_detail_kb",
     "build_payments_menu_kb",

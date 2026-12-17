@@ -150,10 +150,17 @@ class ShopServiceProtocol(Protocol):
         self,
         *,
         status: OrderStatus | None = None,
+        product_id: int | None = None,
         limit: int = 50,
         offset: int = 0,
         search: str | None = None,
     ) -> list[OrderDTO]: ...
+
+    async def get_order_counts_by_product(
+        self,
+        *,
+        status: OrderStatus | None = None,
+    ) -> dict[int, int]: ...
 
 
 @runtime_checkable

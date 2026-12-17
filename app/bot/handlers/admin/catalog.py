@@ -35,6 +35,7 @@ from app.bot.keyboards.admin_kb import (
     build_dual_color_picker_kb,
     build_email_search_results_kb,
     build_order_detail_kb,
+    build_order_product_filter_kb,
     build_orders_list_kb,
     build_product_detail_kb,
     build_products_list_kb,
@@ -131,9 +132,18 @@ async def _render_order_card(
         await safe_edit_or_send(target, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="ord", act="list"))
         return
 
+    product_label = f"#{order.product_id}"
+    try:
+        prod_detail = await shop_service.get_product_detail(order.product_id)
+        p_title = (prod_detail.titles_json.get("fa") or prod_detail.titles_json.get("en") or prod_detail.slug).strip()
+        product_label = f"{escape_html(p_title)} (<code>#{order.product_id}</code>)"
+    except Exception:
+        product_label = f"<code>#{order.product_id}</code>"
+
     text = (
         f"📋 <b>Order {escape_html(order.order_number)}</b> (#{order.id})\n\n"
-        f"👤 Customer ID: <code>{order.user_id}</code> | Product ID: <code>{order.product_id}</code>\n"
+        f"👤 Customer ID: <code>{order.user_id}</code>\n"
+        f"🏷 Product: {product_label}\n"
         f"📦 Qty: <b>{order.quantity}</b> | Total: <b>{order.total_amount:,.2f} {order.currency.value}</b>\n"
         f"🚦 Status: <b>{order.status.value}</b>\n"
         f"📝 User Fulfillment Input:\n<code>{escape_html(order.fulfillment_input or '-')}</code>\n"
@@ -628,48 +638,170 @@ async def msg_product_stock_upload(
         )
 
 
+_ORDERS_PAGE_SIZE = 12
+
+
+async def _list_orders_safe(
+    shop_service: Any,
+    *,
+    status: OrderStatus | None = None,
+    product_id: int | None = None,
+    limit: int = _ORDERS_PAGE_SIZE + 1,
+    offset: int = 0,
+) -> list[Any]:
+    try:
+        return await shop_service.list_orders(
+            status=status,
+            product_id=product_id,
+            limit=limit,
+            offset=offset,
+        )
+    except TypeError:
+        rows = await shop_service.list_orders(status=status, limit=200)
+        if product_id is not None:
+            rows = [o for o in rows if o.product_id == product_id]
+        return rows[offset : offset + limit]
+
+
 async def _render_orders_list(
     target: CallbackQuery | Message,
     act: str,
     state: FSMContext | None,
     data: dict[str, Any],
     *,
+    product_id: int = 0,
+    page: int = 0,
     is_back: bool = False,
 ) -> None:
+    safe_product_id = max(0, int(product_id))
+    safe_page = max(0, int(page))
     await clear_admin_fsm_preserving_nav(state)
     await nav_enter(
         state,
         sec="ord",
         act=act,
-        target_id=0,
-        page=0,
+        target_id=safe_product_id,
+        page=safe_page,
         is_back=is_back,
-        replace_sibling_acts={"list", "pending"},
+        replace_sibling_acts={"list", "pending", "pfilter"},
     )
     status_filter = OrderStatus.PENDING_FULFILLMENT if act == "pending" else None
     try:
         shop_service = get_service(data, "shop_service")
-        orders = await shop_service.list_orders(status=status_filter, limit=25)
+        raw_orders = await _list_orders_safe(
+            shop_service,
+            status=status_filter,
+            product_id=(safe_product_id if safe_product_id > 0 else None),
+            limit=_ORDERS_PAGE_SIZE + 1,
+            offset=safe_page * _ORDERS_PAGE_SIZE,
+        )
+        try:
+            products = await shop_service.list_products(active_only=False)
+        except Exception:
+            products = []
+        product_counts: dict[int, int] | None = None
+        counts_fn = getattr(shop_service, "get_order_counts_by_product", None)
+        if callable(counts_fn):
+            try:
+                product_counts = await counts_fn(status=status_filter)
+            except Exception:
+                product_counts = None
     except ShopBotError as exc:
         await safe_edit_or_send(target, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="cat", act="menu"))
         return
+
+    has_next = len(raw_orders) > _ORDERS_PAGE_SIZE
+    visible_orders = raw_orders[:_ORDERS_PAGE_SIZE]
     back_cb, back_label = await nav_back_button_args(
         state,
         default_sec="cat",
         default_act="menu",
         default_label="🔙 Back to Catalog Menu",
     )
-    title = "⏳ <b>Pending Manual Orders</b>" if status_filter else "📋 <b>Recent Orders</b>"
+
+    selected_prod = next((p for p in products if p.id == safe_product_id), None) if safe_product_id > 0 else None
+    base_heading = "⏳ <b>Pending Manual Orders</b>" if status_filter else "📋 <b>Orders</b>"
+    if selected_prod is not None:
+        p_name = (selected_prod.titles_json.get("fa") or selected_prod.titles_json.get("en") or selected_prod.slug).strip()
+        cnt_txt = f" ({product_counts.get(selected_prod.id, 0)})" if product_counts is not None else ""
+        title = f"{base_heading} — <b>{escape_html(p_name)}</b>{cnt_txt}"
+    elif safe_product_id > 0:
+        title = f"{base_heading} — Product <code>#{safe_product_id}</code>"
+    else:
+        total_txt = f" ({sum(product_counts.values())})" if product_counts is not None else ""
+        title = f"{base_heading} — <b>کل سفارشات (All Products)</b>{total_txt}"
+    if safe_page > 0 or has_next:
+        title += f"\n📄 Page {safe_page + 1}"
+    if not visible_orders:
+        title += "\n\n<i>سفارشی با این فیلتر ثبت نشده است.</i>"
+
     await safe_edit_or_send(
         target,
         title,
-        reply_markup=build_orders_list_kb(orders, filter_act=act, back_cb=back_cb, back_label=back_label),
+        reply_markup=build_orders_list_kb(
+            visible_orders,
+            filter_act=act,
+            back_cb=back_cb,
+            back_label=back_label,
+            products=products,
+            product_counts=product_counts,
+            selected_product_id=safe_product_id,
+            page=safe_page,
+            has_next=has_next,
+        ),
     )
 
 
 @router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act.in_({"list", "pending"}))))
 async def cb_orders_list(callback: CallbackQuery, callback_data: AdmCB, state: FSMContext, **data: Any) -> None:
-    await _render_orders_list(callback, callback_data.act, state, data)
+    await _render_orders_list(
+        callback,
+        callback_data.act,
+        state,
+        data,
+        product_id=callback_data.id,
+        page=callback_data.page,
+    )
+
+
+@router.callback_query(AdmCB.filter((F.sec == "ord") & (F.act == "pfilter")))
+async def cb_orders_product_filter_picker(
+    callback: CallbackQuery,
+    callback_data: AdmCB,
+    state: FSMContext,
+    **data: Any,
+) -> None:
+    """Display the full dynamic list of products to filter admin orders by product."""
+    filter_act = "pending" if callback_data.id == 1 else "list"
+    status_filter = OrderStatus.PENDING_FULFILLMENT if filter_act == "pending" else None
+    try:
+        shop_service = get_service(data, "shop_service")
+        products = await shop_service.list_products(active_only=False)
+        product_counts: dict[int, int] | None = None
+        counts_fn = getattr(shop_service, "get_order_counts_by_product", None)
+        if callable(counts_fn):
+            try:
+                product_counts = await counts_fn(status=status_filter)
+            except Exception:
+                product_counts = None
+    except ShopBotError as exc:
+        await safe_edit_or_send(callback, f"⚠️ {escape_html(exc.message)}", reply_markup=build_admin_back_kb(sec="ord", act=filter_act))
+        return
+
+    heading = (
+        "📂 <b>فیلتر سفارشات در انتظار بر اساس محصول</b>\n\nمحصول مورد نظر را انتخاب کنید:"
+        if status_filter
+        else "📂 <b>فیلتر سفارشات بر اساس محصول</b>\n\nمحصول مورد نظر را انتخاب کنید:"
+    )
+    await safe_edit_or_send(
+        callback,
+        heading,
+        reply_markup=build_order_product_filter_kb(
+            products,
+            product_counts,
+            filter_act=filter_act,
+        ),
+    )
 
 
 async def _search_orders_safe(shop_service: Any, query: str, *, limit: int = 20) -> list[Any]:

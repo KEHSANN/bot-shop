@@ -87,7 +87,15 @@ async def cb_admin_nav_back(
         from app.bot.handlers.admin.common import ADMIN_LAST_SEARCH_KEY
 
         if act in {"list", "pending"}:
-            await _render_orders_list(callback, act, state, data, is_back=True)
+            await _render_orders_list(
+                callback,
+                act,
+                state,
+                data,
+                product_id=tid,
+                page=page,
+                is_back=True,
+            )
             return
         if act == "search_res":
             fsm_data = await state.get_data()

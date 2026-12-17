@@ -1344,15 +1344,18 @@ class ShopService:
         self,
         *,
         status: OrderStatus | None = None,
+        product_id: int | None = None,
         limit: int = 50,
         offset: int = 0,
         search: str | None = None,
     ) -> list[OrderDTO]:
-        """List orders globally for Admin review, optionally filtered by status and search term."""
+        """List orders globally for Admin review, optionally filtered by status, product, and search term."""
         async with self._session_factory() as session:
             stmt = select(Order).options(selectinload(Order.items))
             if status is not None:
                 stmt = stmt.where(Order.status == status.value)
+            if product_id is not None:
+                stmt = stmt.where(Order.product_id == product_id)
             cleaned = (search or "").strip()
             if cleaned:
                 escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -1394,3 +1397,16 @@ class ShopService:
             )
             rows = (await session.execute(stmt)).scalars().all()
             return [self._to_order_dto(row, decrypt_items=False) for row in rows]
+
+    async def get_order_counts_by_product(
+        self,
+        *,
+        status: OrderStatus | None = None,
+    ) -> dict[int, int]:
+        """Return `{product_id: order_count}` grouped across all orders (optionally filtered by status)."""
+        async with self._session_factory() as session:
+            stmt = select(Order.product_id, func.count(Order.id)).group_by(Order.product_id)
+            if status is not None:
+                stmt = stmt.where(Order.status == status.value)
+            rows = (await session.execute(stmt)).all()
+            return {int(pid): int(cnt) for pid, cnt in rows}

@@ -12,6 +12,9 @@
 <!-- Search Bar -->
 <form method="get" action="/admin/orders" class="rounded-2xl bg-slate-900 border border-slate-800 p-4 mb-4 flex flex-wrap items-center gap-3">
   <input type="hidden" name="status" value="{{ status_filter }}">
+  {% if product_id_filter %}
+  <input type="hidden" name="product_id" value="{{ product_id_filter }}">
+  {% endif %}
   <input
     type="text"
     name="q"
@@ -22,18 +25,35 @@
   <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white">
     🔍 Search
   </button>
-  {% if search_query %}
+  {% if search_query or product_id_filter %}
   <a href="/admin/orders?status={{ status_filter }}" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300">
     Reset
   </a>
   {% endif %}
 </form>
 
-<!-- Filter Tabs -->
+<!-- Dynamic Per-Product Filter Tabs -->
+{% if product_filters %}
+<div class="rounded-2xl bg-slate-900/70 border border-slate-800 p-3.5 mb-4">
+  <div class="text-[11px] font-semibold text-slate-400 mb-2">🏷 Filter by Product (تفکیک سفارشات بر اساس محصول):</div>
+  <div class="flex flex-wrap gap-2 text-xs">
+    <a href="/admin/orders?status={{ status_filter }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}" class="px-3.5 py-1.5 rounded-xl font-semibold transition-colors {% if not product_id_filter %}bg-emerald-600 text-white shadow-sm{% else %}bg-slate-950 border border-slate-800 text-slate-300 hover:border-slate-600{% endif %}">
+      🌐 کل سفارشات (All) <span class="opacity-80">({{ total_orders_count }})</span>
+    </a>
+    {% for pf in product_filters %}
+    <a href="/admin/orders?status={{ status_filter }}&product_id={{ pf.id }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}" class="px-3.5 py-1.5 rounded-xl font-semibold transition-colors {% if product_id_filter == pf.id %}bg-emerald-600 text-white shadow-sm{% else %}bg-slate-950 border border-slate-800 text-slate-300 hover:border-slate-600{% endif %}">
+      {{ pf.title }} <span class="opacity-80">({{ pf.count }})</span>
+    </a>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<!-- Status Filter Tabs -->
 <div class="flex flex-wrap gap-2 mb-6 text-xs">
-  <a href="/admin/orders?status=all{% if search_query %}&q={{ search_query | urlencode }}{% endif %}" class="px-3.5 py-1.5 rounded-xl font-semibold {% if status_filter == 'all' %}bg-blue-600 text-white{% else %}bg-slate-900 border border-slate-800 text-slate-300{% endif %}">All</a>
+  <a href="/admin/orders?status=all{% if product_id_filter %}&product_id={{ product_id_filter }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}" class="px-3.5 py-1.5 rounded-xl font-semibold {% if status_filter == 'all' %}bg-blue-600 text-white{% else %}bg-slate-900 border border-slate-800 text-slate-300{% endif %}">All Statuses</a>
   {% for st in order_statuses %}
-  <a href="/admin/orders?status={{ st }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}" class="px-3.5 py-1.5 rounded-xl font-semibold {% if status_filter == st %}bg-blue-600 text-white{% else %}bg-slate-900 border border-slate-800 text-slate-300{% endif %}">{{ st }}</a>
+  <a href="/admin/orders?status={{ st }}{% if product_id_filter %}&product_id={{ product_id_filter }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}" class="px-3.5 py-1.5 rounded-xl font-semibold {% if status_filter == st %}bg-blue-600 text-white{% else %}bg-slate-900 border border-slate-800 text-slate-300{% endif %}">{{ st }}</a>
   {% endfor %}
 </div>
 
@@ -55,7 +75,8 @@
         <td class="py-3 font-mono font-bold text-blue-300">{{ o.order_number }}</td>
         <td class="py-3">
           <a href="/admin/users/{{ o.user_id }}" class="text-blue-400 hover:underline">User #{{ o.user_id }}</a>
-          <div class="text-slate-400">Product #{{ o.product_id }}</div>
+          <div class="text-slate-300 font-medium">{{ product_titles.get(o.product_id) or ('Product #' ~ o.product_id) }}</div>
+          <div class="text-slate-500 text-[10px]">Product #{{ o.product_id }}</div>
         </td>
         <td class="py-3 font-mono">
           <div>Qty: {{ o.quantity }}</div>
