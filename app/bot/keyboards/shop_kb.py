@@ -279,23 +279,127 @@ def build_order_history_kb(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def build_inbox_code_rows(
+    order_id: int,
+    delivered_payloads: Sequence[str],
+    *,
+    lang_code: str = DEFAULT_LANGUAGE,
+) -> list[list[InlineKeyboardButton]]:
+    """Build inline Get Code / Auto-Watch buttons for delivered accounts with an inbox URL."""
+    from app.services.muse_service import parse_delivered_account_credential
+
+    matched: list[tuple[int, str | None, str]] = []
+    for idx, payload in enumerate(delivered_payloads[:10]):
+        parsed = parse_delivered_account_credential(payload)
+        if parsed.inbox_url:
+            matched.append((idx, parsed.email, parsed.inbox_url))
+
+    if not matched:
+        return []
+
+    is_fa = lang_code == "fa"
+    rows: list[list[InlineKeyboardButton]] = []
+    if len(matched) == 1:
+        idx, _email, url = matched[0]
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="📩 دریافت کد تأیید" if is_fa else "📩 Get Verification Code",
+                    callback_data=OrderCB(id=order_id, action=f"code_{idx}").pack(),
+                ),
+                InlineKeyboardButton(
+                    text="⏱ ارسال خودکار کد (۶۰ث)" if is_fa else "⏱ Auto-Watch (60s)",
+                    callback_data=OrderCB(id=order_id, action=f"watch_{idx}").pack(),
+                ),
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🌐 باز کردن سایت کد (جایگزین)" if is_fa else "🌐 Open Inbox Link",
+                    url=url,
+                )
+            ]
+        )
+        return rows
+
+    for idx, email, _url in matched:
+        short_email = (email.split("@", 1)[0][:10] + "…") if email and "@" in email else f"#{idx + 1}"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=(f"📩 کد #{idx + 1} ({short_email})" if is_fa else f"📩 Code #{idx + 1} ({short_email})")[:32],
+                    callback_data=OrderCB(id=order_id, action=f"code_{idx}").pack(),
+                ),
+                InlineKeyboardButton(
+                    text=(f"⏱ خودکار #{idx + 1}" if is_fa else f"⏱ Watch #{idx + 1}"),
+                    callback_data=OrderCB(id=order_id, action=f"watch_{idx}").pack(),
+                ),
+            ]
+        )
+    return rows
+
+
+def build_code_check_kb(
+    *,
+    order_id: int,
+    item_idx: int,
+    inbox_url: str | None = None,
+    lang_code: str = DEFAULT_LANGUAGE,
+    back_text: str = "🔙 Back",
+) -> InlineKeyboardMarkup:
+    """Build Refresh Code / Auto-Watch / Open Site / Back to Order keyboard."""
+    is_fa = lang_code == "fa"
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text="🔄 بررسی مجدد کد" if is_fa else "🔄 Refresh Code",
+                callback_data=OrderCB(id=order_id, action=f"code_{item_idx}").pack(),
+            ),
+            InlineKeyboardButton(
+                text="⏱ ارسال خودکار کد (۶۰ث)" if is_fa else "⏱ Auto-Watch (60s)",
+                callback_data=OrderCB(id=order_id, action=f"watch_{item_idx}").pack(),
+            ),
+        ]
+    ]
+    if inbox_url:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🌐 باز کردن سایت کد (جایگزین)" if is_fa else "🌐 Open Inbox Site",
+                    url=inbox_url,
+                )
+            ]
+        )
+    rows.append(
+        [
+            build_back_button(
+                text="🔙 بازگشت به سفارش" if is_fa else back_text,
+                callback_data=OrderCB(id=order_id, action="view"),
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def build_order_detail_kb(
     *,
     back_text: str = "🔙 Back",
     main_menu_text: str = "🏠 Main Menu",
+    extra_rows: list[list[InlineKeyboardButton]] | None = None,
 ) -> InlineKeyboardMarkup:
     """Build single order detail navigation keyboard."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                build_back_button(text=back_text, callback_data=OrderCB(id=0, action="list")),
-                InlineKeyboardButton(
-                    text=main_menu_text,
-                    callback_data=MenuCB(action="main").pack(),
-                ),
-            ]
+    rows: list[list[InlineKeyboardButton]] = list(extra_rows or [])
+    rows.append(
+        [
+            build_back_button(text=back_text, callback_data=OrderCB(id=0, action="list")),
+            InlineKeyboardButton(
+                text=main_menu_text,
+                callback_data=MenuCB(action="main").pack(),
+            ),
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def build_post_purchase_kb(
@@ -304,25 +408,28 @@ def build_post_purchase_kb(
     order_history_text: str = "📜 Order History",
     back_text: str = "🔙 Back",
     main_menu_text: str = "🏠 Main Menu",
+    extra_rows: list[list[InlineKeyboardButton]] | None = None,
 ) -> InlineKeyboardMarkup:
     """Build post-purchase navigation keyboard."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=order_history_text,
-                    callback_data=OrderCB(id=0, action="list").pack(),
-                )
-            ],
-            [
-                build_back_button(text=back_text, callback_data=CatCB(id=category_id, page=0)),
-                InlineKeyboardButton(
-                    text=main_menu_text,
-                    callback_data=MenuCB(action="main").pack(),
-                ),
-            ],
+    rows: list[list[InlineKeyboardButton]] = list(extra_rows or [])
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=order_history_text,
+                callback_data=OrderCB(id=0, action="list").pack(),
+            )
         ]
     )
+    rows.append(
+        [
+            build_back_button(text=back_text, callback_data=CatCB(id=category_id, page=0)),
+            InlineKeyboardButton(
+                text=main_menu_text,
+                callback_data=MenuCB(action="main").pack(),
+            ),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def build_admin_order_notify_kb(order_id: int) -> InlineKeyboardMarkup:
@@ -352,6 +459,8 @@ def build_admin_order_notify_kb(order_id: int) -> InlineKeyboardMarkup:
 __all__ = [
     "build_admin_order_notify_kb",
     "build_categories_kb",
+    "build_code_check_kb",
+    "build_inbox_code_rows",
     "build_order_detail_kb",
     "build_order_history_kb",
     "build_post_purchase_kb",

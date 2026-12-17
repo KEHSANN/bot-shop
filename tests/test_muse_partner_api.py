@@ -15,9 +15,9 @@ from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from sqlalchemy import delete
 
-from app.bot.handlers.shop import cb_purchase_product, msg_manual_fulfillment_input
-from app.bot.keyboards.common_kb import ProdCB
-from app.bot.keyboards.shop_kb import build_product_detail_kb
+from app.bot.handlers.shop import cb_order_fetch_code, cb_purchase_product, msg_manual_fulfillment_input
+from app.bot.keyboards.common_kb import OrderCB, ProdCB
+from app.bot.keyboards.shop_kb import build_inbox_code_rows, build_product_detail_kb
 from app.bot.states import ShopStates
 from app.core.constants import Currency, DeliveryType, OrderStatus
 from app.core.exceptions import ValidationError
@@ -35,7 +35,11 @@ from app.services.muse_service import (
     decrypt_muse_api_key,
     detect_muse_product_spec,
     encrypt_muse_api_key,
+    extract_verification_code_from_body,
+    fetch_inbox_verification_code,
+    is_safe_public_inbox_url,
     mask_muse_api_key,
+    parse_delivered_account_credential,
     validate_muse_invite_code,
 )
 from app.services.shop_service import ShopService
@@ -480,3 +484,151 @@ async def test_muse_redeem_3_accounts_partial_refund_and_boost_usd_only_e2e(
                     await session.execute(delete(Product).where(Product.id == pid))
                 if cat_id is not None:
                     await session.execute(delete(Category).where(Category.id == cat_id))
+
+
+def test_inbox_credential_parser_ssrf_guard_and_otp_extraction() -> None:
+    p2 = parse_delivered_account_credential(
+        "example987@ab12cd34.mail-demo.net|https://inbox.example-site.co/code?email=example987%40ab12cd34.mail-demo.net"
+    )
+    assert p2.email == "example987@ab12cd34.mail-demo.net"
+    assert p2.password is None
+    assert p2.inbox_url == "https://inbox.example-site.co/code?email=example987%40ab12cd34.mail-demo.net"
+
+    p3 = parse_delivered_account_credential(
+        "#2 alice@mail.demo.net | SecretPass99 | https://inbox.example-site.co/code?email=alice%40mail.demo.net"
+    )
+    assert p3.email == "alice@mail.demo.net"
+    assert p3.password == "SecretPass99"
+    assert p3.inbox_url == "https://inbox.example-site.co/code?email=alice%40mail.demo.net"
+
+    p_pin = parse_delivered_account_credential("bob@mail.demo.net | 884422")
+    assert p_pin.email == "bob@mail.demo.net"
+    assert p_pin.inbox_url is None
+    assert p_pin.pin == "884422"
+
+    # SSRF guard blocks local/private endpoints and allows public HTTPS
+    assert is_safe_public_inbox_url("https://domain.small5.co/code?email=a%40b.com") is True
+    assert is_safe_public_inbox_url("http://127.0.0.1:8000/code") is False
+    assert is_safe_public_inbox_url("http://localhost/admin") is False
+    assert is_safe_public_inbox_url("http://169.254.169.254/latest/meta-data/") is False
+    assert is_safe_public_inbox_url("http://10.0.0.5/internal") is False
+
+    # OTP extractors: plain text, JSON, HTML, Persian
+    assert extract_verification_code_from_body("482913")[0] == "482913"
+    assert extract_verification_code_from_body('{"code": "774129"}', content_type="application/json")[0] == "774129"
+    assert (
+        extract_verification_code_from_body(
+            "<html><script>var x=123456;</script><body>Your verification code is <b>918273</b></body></html>",
+            content_type="text/html",
+        )[0]
+        == "918273"
+    )
+    assert extract_verification_code_from_body("کد تأیید شما: 654321")[0] == "654321"
+
+    # Button payload size <= 64 bytes
+    rows = build_inbox_code_rows(123456, [p2.raw], lang_code="fa")
+    assert len(rows) == 2
+    for row in rows:
+        for btn in row:
+            if btn.callback_data:
+                assert len(btn.callback_data.encode("utf-8")) <= 64
+
+
+async def test_fetch_inbox_verification_code_and_bot_handler_idor(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+    from app.services.dtos import OrderDTO, OrderItemDTO, UserDTO
+
+    def _mock_inbox(request: httpx.Request) -> httpx.Response:
+        if "ready" in str(request.url):
+            return httpx.Response(200, text="482913", headers={"content-type": "text/plain; charset=utf-8"})
+        return httpx.Response(404, text="", headers={"content-type": "text/plain; charset=utf-8"})
+
+    transport = httpx.MockTransport(_mock_inbox)
+    res_ok = await fetch_inbox_verification_code(
+        "https://inbox.example-site.co/code?email=ready%40demo.net",
+        email="ready@demo.net",
+        attempts=1,
+        transport=transport,
+    )
+    assert res_ok.found is True and res_ok.code == "482913"
+
+    res_404 = await fetch_inbox_verification_code(
+        "https://inbox.example-site.co/code?email=empty%40demo.net",
+        email="empty@demo.net",
+        attempts=1,
+        transport=transport,
+    )
+    assert res_404.found is False and res_404.status_code == 404
+
+    # Bot handler cb_order_fetch_code: owner receives code; non-owner blocked (IDOR)
+    now = datetime.now(timezone.utc)
+    owner = UserDTO(id=10, telegram_id=10010, username="owner", language_code="fa", created_at=now, updated_at=now)
+    intruder = UserDTO(id=99, telegram_id=10099, username="other", language_code="fa", created_at=now, updated_at=now)
+    order_dto = OrderDTO(
+        id=555,
+        order_number="ORD-MUSE-555",
+        user_id=10,
+        product_id=163,
+        quantity=1,
+        currency=Currency.IRT,
+        unit_price=Decimal("50000"),
+        total_amount=Decimal("50000"),
+        status=OrderStatus.COMPLETED,
+        created_at=now,
+        updated_at=now,
+        items=[
+            OrderItemDTO(
+                id=1,
+                order_id=555,
+                product_id=163,
+                decrypted_payload="ready@demo.net|https://inbox.example-site.co/code?email=ready%40demo.net",
+                unit_price=Decimal("50000"),
+                created_at=now,
+            )
+        ],
+    )
+
+    class FakeShop:
+        async def get_order_detail(self, order_id: int, *, decrypt_items: bool = False) -> OrderDTO:
+            assert order_id == 555 and decrypt_items is True
+            return order_dto
+
+    class FakeI18n:
+        async def get_text(self, key: str, lang: str, **kwargs: Any) -> str:
+            return key
+
+    import app.bot.handlers.shop as shop_mod
+
+    async def _fake_fetch(url: str, *, email: str | None = None, attempts: int = 2, retry_delay: float = 1.5) -> Any:
+        return await fetch_inbox_verification_code(url, email=email, attempts=1, transport=transport)
+
+    monkeypatch.setattr(shop_mod, "fetch_inbox_verification_code", _fake_fetch)
+
+    def _make_cb() -> MagicMock:
+        cb = MagicMock()
+        cb.answer = AsyncMock()
+        cb.message = MagicMock()
+        cb.message.photo = None
+        cb.message.document = None
+        cb.message.video = None
+        cb.message.edit_text = AsyncMock()
+        cb.message.answer = AsyncMock()
+        return cb
+
+    # Intruder rejected
+    cb_bad = _make_cb()
+    await cb_order_fetch_code(
+        cb_bad, OrderCB(id=555, action="code_0"), intruder, "fa", FakeI18n(), FakeShop()  # type: ignore[arg-type]
+    )
+    cb_bad.answer.assert_awaited_once()
+    assert cb_bad.answer.call_args.kwargs.get("show_alert") is True
+    cb_bad.message.edit_text.assert_not_awaited()
+
+    # Owner gets 482913 directly in Telegram message
+    cb_ok = _make_cb()
+    await cb_order_fetch_code(
+        cb_ok, OrderCB(id=555, action="code_0"), owner, "fa", FakeI18n(), FakeShop()  # type: ignore[arg-type]
+    )
+    rendered = cb_ok.message.edit_text.call_args.kwargs["text"]
+    assert "<code>482913</code>" in rendered
+    assert "ready@demo.net" in rendered

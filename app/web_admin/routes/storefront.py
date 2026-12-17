@@ -63,6 +63,8 @@ from app.services.muse_service import (
     MuseIntegrationService,
     detect_muse_product_spec,
     extract_muse_boost_id,
+    fetch_inbox_verification_code,
+    parse_delivered_account_credential,
 )
 from app.web_admin.deps import (
     CUSTOMER_CSRF_COOKIE_NAME,
@@ -973,6 +975,52 @@ async def storefront_order_input_api(
     user = await user_service.get_by_id(customer.user_id)
     await _notify_admins_web_manual_order(request, settings, order=order, user=user)
     return JSONResponse({"ok": True, "order": order.model_dump(mode="json")})
+
+
+@router.post("/store/api/orders/{order_id}/code")
+async def storefront_order_fetch_code_api(
+    request: Request,
+    order_id: int,
+    customer: CustomerPrincipal = Depends(require_customer_csrf),
+    shop_service: ShopServiceProtocol = Depends(get_shop_service),
+) -> JSONResponse:
+    """Fetch verification code directly from a delivered Muse account's inbox link."""
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    item_index = int(payload.get("item_index", 0) or 0)
+    if item_index < 0 or item_index >= 50:
+        raise ValidationError("شناسه اکانت معتبر نیست")
+
+    order = await shop_service.get_order_detail(order_id, decrypt_items=True)
+    if order.user_id != customer.user_id:
+        raise ValidationError("دسترسی به این سفارش مجاز نیست")
+
+    delivered = [item.decrypted_payload for item in order.items if item.decrypted_payload]
+    if item_index >= len(delivered):
+        raise ValidationError("اطلاعات این اکانت یافت نشد")
+
+    parsed = parse_delivered_account_credential(delivered[item_index])
+    if not parsed.inbox_url:
+        raise ValidationError("این اکانت لینک دریافت کد آنلاین ندارد")
+
+    res = await fetch_inbox_verification_code(
+        parsed.inbox_url,
+        email=parsed.email,
+        attempts=2,
+        retry_delay=1.5,
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "found": res.found,
+            "code": res.code,
+            "raw_preview": res.raw_preview,
+            "email": parsed.email,
+            "inbox_url": parsed.inbox_url,
+        }
+    )
 
 
 @router.post("/store/api/deposits/card")

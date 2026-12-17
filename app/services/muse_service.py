@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import html
+import ipaddress
 import re
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel
@@ -27,8 +30,292 @@ DEFAULT_MUSE_BASE_URL = "https://mwhrnueow.click"
 _ENC_PREFIX = "enc:"
 _INVITE_CODE_RE = re.compile(r"^[A-Z0-9]{6}$")
 _BOOST_ID_RE = re.compile(r"muse_boost_id=(\d+)")
+_EMAIL_TOKEN_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"'`|]+", re.IGNORECASE)
+_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", re.IGNORECASE | re.DOTALL)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_LABELED_OTP_RE = re.compile(
+    r"(?:verification\s*code|verify\s*code|login\s*code|passcode|otp|pin|code|کد\s*تأیید|کد\s*تایید|کد)\s*[:：#\-]?\s*([0-9]{4,8})\b",
+    re.IGNORECASE,
+)
+_SIX_DIGIT_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+_GENERIC_OTP_RE = re.compile(r"(?<!\d)(\d{4,8})(?!\d)")
+_DIRECT_SHORT_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,8}$")
 
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+_ACTIVE_CODE_WATCHERS: dict[tuple[int, int], asyncio.Task[Any]] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedAccountCredential:
+    """Structured components extracted from a delivered Muse account payload."""
+
+    email: str | None
+    password: str | None
+    inbox_url: str | None
+    pin: str | None
+    raw: str
+
+
+@dataclass(frozen=True, slots=True)
+class MuseInboxCodeResult:
+    """Result returned by fetching a Muse verification-code inbox link."""
+
+    found: bool
+    code: str | None
+    raw_preview: str
+    status_code: int
+    email: str | None
+    inbox_url: str
+    error: str | None = None
+
+
+def is_safe_public_inbox_url(url: str | None) -> bool:
+    """Ensure inbox URL is public HTTP(S) and never targets local/private networks (SSRF guard)."""
+    if not url:
+        return False
+    cleaned = url.strip()
+    if not cleaned or len(cleaned) > 1000 or any(ch.isspace() for ch in cleaned):
+        return False
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if not host or host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}:
+        return False
+    if host.endswith((".local", ".internal", ".localhost", ".lan")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    except ValueError:
+        if "." not in host:
+            return False
+    return True
+
+
+def parse_delivered_account_credential(payload: str) -> ParsedAccountCredential:
+    """Parse delivered Muse credential lines like `email|https://...` or `email|pass|https://...`."""
+    raw = (payload or "").strip()
+    first_line = raw.splitlines()[0].strip() if raw else ""
+    # Strip optional leading `#1 ` numbering added on multi-account deliveries
+    first_line = re.sub(r"^#\d+\s+", "", first_line).strip()
+
+    if "|" in first_line:
+        tokens = [t.strip() for t in first_line.split("|") if t.strip()]
+    elif "----" in first_line:
+        tokens = [t.strip() for t in first_line.split("----") if t.strip()]
+    else:
+        tokens = [first_line] if first_line else []
+
+    email: str | None = None
+    inbox_url: str | None = None
+    remaining: list[str] = []
+
+    for tok in tokens:
+        url_m = _URL_TOKEN_RE.search(tok)
+        if url_m and inbox_url is None:
+            candidate = url_m.group(0).rstrip(").,;]")
+            if is_safe_public_inbox_url(candidate):
+                inbox_url = candidate
+                continue
+        if email is None and _EMAIL_TOKEN_RE.fullmatch(tok):
+            email = tok
+            continue
+        remaining.append(tok)
+
+    # Fallback scan across full payload (e.g. if URL or email wrapped onto line 2)
+    if inbox_url is None:
+        url_m = _URL_TOKEN_RE.search(raw)
+        if url_m:
+            candidate = url_m.group(0).rstrip(").,;]")
+            if is_safe_public_inbox_url(candidate):
+                inbox_url = candidate
+    if email is None:
+        em_m = _EMAIL_TOKEN_RE.search(first_line or raw)
+        if em_m:
+            email = em_m.group(0)
+
+    password: str | None = None
+    pin: str | None = None
+    if remaining:
+        if inbox_url is not None:
+            password = remaining[0]
+        else:
+            pin = remaining[-1]
+            if len(remaining) >= 2:
+                password = remaining[0]
+
+    return ParsedAccountCredential(
+        email=email,
+        password=password,
+        inbox_url=inbox_url,
+        pin=pin,
+        raw=raw,
+    )
+
+
+def _extract_code_from_json_obj(obj: Any) -> tuple[str | None, str]:
+    if isinstance(obj, dict):
+        for key in ("code", "otp", "verification_code", "verify_code", "pin", "token"):
+            val = obj.get(key)
+            if val is not None and str(val).strip():
+                s = str(val).strip()
+                return s, s
+        for key in ("data", "result", "email", "mail"):
+            if key in obj and isinstance(obj[key], (dict, list)):
+                c, p = _extract_code_from_json_obj(obj[key])
+                if c or p:
+                    return c, p
+        for key in ("message", "text", "body", "content", "html"):
+            val = obj.get(key)
+            if isinstance(val, str) and val.strip():
+                return extract_verification_code_from_body(val, content_type="text/html" if key == "html" else "text/plain")
+    elif isinstance(obj, list):
+        for item in obj:
+            c, p = _extract_code_from_json_obj(item)
+            if c or p:
+                return c, p
+    return None, ""
+
+
+def extract_verification_code_from_body(
+    body: str,
+    *,
+    content_type: str = "",
+) -> tuple[str | None, str]:
+    """Extract an OTP/verification code and clean short text preview from text, JSON, or HTML."""
+    raw = (body or "").strip()
+    if not raw:
+        return None, ""
+
+    ct = (content_type or "").lower()
+    if "json" in ct or (raw.startswith("{") and raw.endswith("}")) or (raw.startswith("[") and raw.endswith("]")):
+        try:
+            import json as _json
+
+            parsed = _json.loads(raw)
+            code, preview = _extract_code_from_json_obj(parsed)
+            if code or preview:
+                return code, preview[:300]
+        except Exception:
+            pass
+
+    if "html" in ct or ("<" in raw and ">" in raw):
+        no_script = _SCRIPT_STYLE_RE.sub(" ", raw)
+        stripped = html.unescape(_HTML_TAG_RE.sub(" ", no_script))
+    else:
+        stripped = html.unescape(raw)
+
+    cleaned = re.sub(r"\s+", " ", stripped).strip()
+    if not cleaned:
+        return None, ""
+
+    # 1. Exact short code body (e.g. "482913")
+    if _DIRECT_SHORT_CODE_RE.fullmatch(cleaned) and any(ch.isdigit() for ch in cleaned):
+        return cleaned, cleaned
+
+    # 2. Labeled OTP (e.g. "Your verification code is: 482913")
+    m = _LABELED_OTP_RE.search(cleaned)
+    if m:
+        return m.group(1), cleaned[:300]
+
+    # 3. Standalone 6-digit code (most common OTP format, e.g. Muse/Meta)
+    cleaned_no_urls = _URL_TOKEN_RE.sub(" ", cleaned)
+    cleaned_no_emails = _EMAIL_TOKEN_RE.sub(" ", cleaned_no_urls)
+    m6 = _SIX_DIGIT_RE.search(cleaned_no_emails)
+    if m6:
+        return m6.group(1), cleaned[:300]
+
+    # 4. Generic 4-8 digit code (skipping calendar years 1900-2099)
+    for m_gen in _GENERIC_OTP_RE.finditer(cleaned_no_emails):
+        candidate = m_gen.group(1)
+        if len(candidate) == 4 and candidate.startswith(("19", "20")):
+            continue
+        return candidate, cleaned[:300]
+
+    return None, cleaned[:300]
+
+
+async def fetch_inbox_verification_code(
+    inbox_url: str,
+    *,
+    email: str | None = None,
+    attempts: int = 2,
+    retry_delay: float = 2.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> MuseInboxCodeResult:
+    """Fetch a Muse account's verification code directly from its delivered inbox URL."""
+    if not is_safe_public_inbox_url(inbox_url):
+        return MuseInboxCodeResult(
+            found=False,
+            code=None,
+            raw_preview="",
+            status_code=0,
+            email=email,
+            inbox_url=inbox_url,
+            error="invalid_url",
+        )
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/plain, application/json, text/html;q=0.9, */*;q=0.8",
+        "Cache-Control": "no-cache",
+    }
+    last_status = 0
+    safe_attempts = max(1, min(attempts, 5))
+
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=6.0, read=10.0, write=6.0, pool=6.0),
+        transport=transport,
+        follow_redirects=True,
+    ) as client:
+        for idx in range(safe_attempts):
+            try:
+                resp = await client.get(inbox_url, headers=headers)
+            except httpx.HTTPError as exc:
+                logger.debug("Muse inbox fetch error for %s: %s", inbox_url, exc)
+                if idx + 1 < safe_attempts:
+                    await asyncio.sleep(retry_delay)
+                    continue
+                return MuseInboxCodeResult(
+                    found=False,
+                    code=None,
+                    raw_preview="",
+                    status_code=0,
+                    email=email,
+                    inbox_url=inbox_url,
+                    error="network_error",
+                )
+
+            last_status = resp.status_code
+            ct = resp.headers.get("content-type", "")
+            body = (resp.text or "").strip()
+
+            if 200 <= resp.status_code < 300 and body:
+                code, preview = extract_verification_code_from_body(body, content_type=ct)
+                if code or preview:
+                    return MuseInboxCodeResult(
+                        found=True,
+                        code=code,
+                        raw_preview=preview,
+                        status_code=resp.status_code,
+                        email=email,
+                        inbox_url=inbox_url,
+                    )
+
+            if idx + 1 < safe_attempts and resp.status_code in {200, 204, 404, 429, 502, 503}:
+                await asyncio.sleep(retry_delay)
+
+    return MuseInboxCodeResult(
+        found=False,
+        code=None,
+        raw_preview="",
+        status_code=last_status,
+        email=email,
+        inbox_url=inbox_url,
+    )
 
 
 class MuseAPIError(ShopBotError):

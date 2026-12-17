@@ -732,21 +732,77 @@
           credWrap.className = "space-y-2 pt-2 border-t border-slate-800/70";
           o.items.forEach((item, idx) => {
             if (!item.decrypted_payload) return;
+            const itemWrap = document.createElement("div");
+            itemWrap.className = "rounded-xl bg-emerald-950/40 border border-emerald-500/35 p-3 space-y-2";
             const itemRow = document.createElement("div");
-            itemRow.className = "rounded-xl bg-emerald-950/40 border border-emerald-500/35 p-3 flex items-center justify-between gap-3";
+            itemRow.className = "flex flex-wrap items-center justify-between gap-2";
             const pre = document.createElement("pre");
-            pre.className = "text-xs font-mono text-emerald-200 whitespace-pre-wrap break-all ltr-num m-0";
+            pre.className = "text-xs font-mono text-emerald-200 whitespace-pre-wrap break-all ltr-num m-0 flex-1";
             pre.textContent = item.decrypted_payload;
+            const actions = document.createElement("div");
+            actions.className = "flex items-center gap-1.5 shrink-0";
             const copyBtn = document.createElement("button");
             copyBtn.type = "button";
-            copyBtn.className = "px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 text-[11px] font-bold shrink-0";
+            copyBtn.className = "px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 text-[11px] font-bold";
             copyBtn.textContent = `کپی #${toFaDigits(idx + 1)}`;
             copyBtn.addEventListener("click", () => {
               navigator.clipboard?.writeText(item.decrypted_payload);
               showToast("اطلاعات اکانت کپی شد", "success");
             });
-            itemRow.append(pre, copyBtn);
-            credWrap.appendChild(itemRow);
+            actions.appendChild(copyBtn);
+
+            const hasInboxUrl = /https?:\/\//i.test(item.decrypted_payload);
+            const codeBox = document.createElement("div");
+            codeBox.className = "hidden rounded-lg bg-slate-950/75 border border-sky-500/35 px-3 py-2 text-xs text-sky-100 flex flex-wrap items-center justify-between gap-2";
+            if (hasInboxUrl) {
+              const codeBtn = document.createElement("button");
+              codeBtn.type = "button";
+              codeBtn.className = "px-2.5 py-1 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 text-sky-100 text-[11px] font-bold";
+              codeBtn.textContent = "📩 دریافت کد تأیید";
+              codeBtn.addEventListener("click", async () => {
+                codeBtn.disabled = true;
+                codeBtn.textContent = "⏳ در حال بررسی...";
+                try {
+                  const res = await apiFetch(`/store/api/orders/${o.id}/code`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ item_index: idx }),
+                  });
+                  codeBox.innerHTML = "";
+                  codeBox.classList.remove("hidden");
+                  if (res.found) {
+                    const txt = document.createElement("span");
+                    txt.className = "font-bold text-emerald-300 ltr-num";
+                    txt.textContent = res.code ? `کد تأیید: ${res.code}` : res.raw_preview;
+                    const cp = document.createElement("button");
+                    cp.type = "button";
+                    cp.className = "px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-200 text-[11px] font-bold";
+                    cp.textContent = "کپی کد";
+                    cp.addEventListener("click", () => {
+                      navigator.clipboard?.writeText(res.code || res.raw_preview || "");
+                      showToast("کد تأیید کپی شد", "success");
+                    });
+                    codeBox.append(txt, cp);
+                    showToast("کد تأیید دریافت شد!", "success");
+                  } else {
+                    const txt = document.createElement("span");
+                    txt.className = "text-amber-200";
+                    txt.textContent = "هنوز کدی دریافت نشده است. ابتدا ایمیل را در muse.ai وارد کنید (یا Resend بزنید) و ۵ ثانیه بعد دوباره روی «دریافت کد تأیید» کلیک کنید.";
+                    codeBox.appendChild(txt);
+                  }
+                } catch (err) {
+                  showToast(err.message || "خطا در دریافت کد", "error");
+                } finally {
+                  codeBtn.disabled = false;
+                  codeBtn.textContent = "📩 دریافت کد تأیید";
+                }
+              });
+              actions.appendChild(codeBtn);
+            }
+
+            itemRow.append(pre, actions);
+            itemWrap.append(itemRow, codeBox);
+            credWrap.appendChild(itemWrap);
           });
           card.appendChild(credWrap);
         }
