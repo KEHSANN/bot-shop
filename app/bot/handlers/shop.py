@@ -52,7 +52,12 @@ from app.core.exceptions import (
     ValidationError,
 )
 from app.core.logging import get_logger
-from app.core.security import escape_html, sanitize_username, validate_manual_fulfillment_input
+from app.core.security import (
+    escape_html,
+    sanitize_customer_fulfillment_note,
+    sanitize_username,
+    validate_manual_fulfillment_input,
+)
 from app.database.models import AppSetting
 from app.locales.i18n import TranslationService
 from app.services.dtos import OrderDTO, ProductDetailDTO, PurchaseRequestDTO, UserDTO
@@ -1492,8 +1497,9 @@ async def cb_order_detail(
     ]
     if order.fulfillment_input:
         lines.append(f"📝 Input: <code>{escape_html(order.fulfillment_input)}</code>")
-    if order.fulfillment_note:
-        lines.append(f"💬 Note: {escape_html(order.fulfillment_note)}")
+    public_note = sanitize_customer_fulfillment_note(order.fulfillment_note)
+    if public_note:
+        lines.append(f"💬 Note: {escape_html(public_note)}")
 
     delivered = [item.decrypted_payload for item in order.items if item.decrypted_payload]
     if delivered:

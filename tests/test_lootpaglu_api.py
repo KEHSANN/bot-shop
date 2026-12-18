@@ -20,7 +20,7 @@ from app.bot.keyboards.admin_kb import build_lootpaglu_api_kb, build_lootpaglu_p
 from app.bot.keyboards.common_kb import ProdCB
 from app.core.constants import Currency, DeliveryType, OrderStatus, SettingKey
 from app.core.exceptions import ValidationError
-from app.core.security import generate_fernet_key
+from app.core.security import generate_fernet_key, sanitize_customer_fulfillment_note
 from app.database.models import AppSetting, Category, Order, OrderItem, Product, User, WalletLedger
 from app.services.dtos import (
     BalanceAdjustmentDTO,
@@ -122,6 +122,16 @@ def test_lootpaglu_key_encryption_spec_detection_and_keyboards() -> None:
     assert "https://2fa.live/" in guide_fa
     assert "Continue with Google" in guide_fa
     assert "Log out of all devices" in guide_fa
+
+    # Internal upstream API notes must never be shown to customers, while human admin notes stay visible
+    assert (
+        sanitize_customer_fulfillment_note(
+            "LootPaglu API auto-delivered (1/1) | lp_order_id=api_123 | service=Paglu_20 | cost=1.5 crypto"
+        )
+        is None
+    )
+    assert sanitize_customer_fulfillment_note("Muse API auto-delivered (1/1) | redemptions=[501]") is None
+    assert sanitize_customer_fulfillment_note("اکانت شما با موفقیت فعال شد") == "اکانت شما با موفقیت فعال شد"
 
 
 async def test_lootpaglu_client_all_endpoints_and_error_handling() -> None:

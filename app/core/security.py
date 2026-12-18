@@ -565,3 +565,25 @@ def validate_manual_fulfillment_input(
             return False, html_msg, plain_msg
 
     return True, None, None
+
+
+_INTERNAL_NOTE_MARKERS: tuple[str, ...] = (
+    "lootpaglu",
+    "lp_order_id=",
+    "muse api",
+    "muse_boost_id=",
+    "redemptions=[",
+    "auto-delivered",
+    "auto-refund:",
+)
+
+
+def sanitize_customer_fulfillment_note(note: str | None) -> str | None:
+    """Hide internal upstream API / supplier audit notes from customers while keeping human admin notes."""
+    cleaned = (note or "").strip()
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    if any(marker in low for marker in _INTERNAL_NOTE_MARKERS):
+        return None
+    return cleaned

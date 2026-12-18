@@ -39,6 +39,7 @@ from app.core.security import (
     create_telegram_link_token,
     escape_html,
     generate_csrf_token,
+    sanitize_customer_fulfillment_note,
     sanitize_username,
     validate_manual_fulfillment_input,
     validate_receipt_image,
@@ -172,6 +173,12 @@ def _issue_customer_session(
     )
     csrf_token = generate_csrf_token(settings.effective_csrf_secret, csrf_sid)
     return access_token, csrf_sid, csrf_token
+
+
+def _serialize_customer_order(order: OrderDTO) -> dict[str, Any]:
+    dumped = order.model_dump(mode="json")
+    dumped["fulfillment_note"] = sanitize_customer_fulfillment_note(order.fulfillment_note)
+    return dumped
 
 
 def _serialize_customer(user: UserDTO) -> dict[str, Any]:
@@ -832,7 +839,7 @@ async def storefront_me_api(
                 detail = await shop_service.get_order_detail(detail.id, decrypt_items=True)
             except Exception as exc:
                 logger.warning("Could not decrypt items for order %s: %s", detail.id, exc)
-        orders_out.append(detail.model_dump(mode="json"))
+        orders_out.append(_serialize_customer_order(detail))
 
     payments = await payment_service.list_payments(user_id=user.id, limit=50)
     ledger = await user_service.get_wallet_history(user.id, limit=30)
@@ -900,7 +907,7 @@ async def storefront_purchase_api(
         return JSONResponse(
             {
                 "ok": True,
-                "order": outcome.order.model_dump(mode="json"),
+                "order": _serialize_customer_order(outcome.order),
                 "delivered_items": outcome.delivered_items,
                 "new_balance": str(outcome.new_balance),
                 "user": _serialize_customer(refreshed_user),
@@ -931,7 +938,7 @@ async def storefront_purchase_api(
         return JSONResponse(
             {
                 "ok": True,
-                "order": outcome.order.model_dump(mode="json"),
+                "order": _serialize_customer_order(outcome.order),
                 "delivered_items": outcome.delivered_items,
                 "new_balance": str(outcome.new_balance),
                 "user": _serialize_customer(refreshed_user),

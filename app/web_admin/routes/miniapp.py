@@ -14,6 +14,7 @@ from app.core.constants import (
     SUPPORTED_LANGUAGES,
 )
 from app.core.exceptions import NotFoundError, ValidationError
+from app.core.security import sanitize_customer_fulfillment_note
 from app.locales.i18n import TranslationService
 from app.services.dtos import PurchaseRequestDTO, UserCreateOrUpdateDTO
 from app.services.interfaces import (
@@ -275,4 +276,9 @@ async def miniapp_orders_api(
             )
         )
     orders = await shop_service.list_user_orders(user_dto.id, limit=30)
-    return JSONResponse({"orders": [o.model_dump(mode="json") for o in orders]})
+    sanitized_orders = []
+    for o in orders:
+        dumped = o.model_dump(mode="json")
+        dumped["fulfillment_note"] = sanitize_customer_fulfillment_note(o.fulfillment_note)
+        sanitized_orders.append(dumped)
+    return JSONResponse({"orders": sanitized_orders})
