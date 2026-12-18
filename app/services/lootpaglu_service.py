@@ -142,7 +142,7 @@ def format_chatgpt_2fa_delivery_guide_html(*, lang: str = "fa") -> str:
             "• <b>بدون گارانتی (Strictly NW):</b> اکانت اختصاصی (Private / Non-SMS) بدون دسترسی به ایمیل اصلی است و پس از تحویل امکان تعویض یا عودت وجه ندارد.\n"
             "• <b>تنظیمات را تغییر ندهید:</b> به هیچ وجه ایمیل، رمز عبور یا 2FA را تغییر ندهید/غیرفعال نکنید (باعث قفل شدن اکانت یا درخواست تأیید ایمیل می‌شود).\n"
             "• <b>خروج از سایر دستگاه‌ها:</b> بلافاصله پس از ورود، گزینه <b>Log out of all devices</b> را بزنید و فقط روی <b>یک دستگاه</b> استفاده کنید.\n"
-            "• از چت‌ها و فایل‌های مهم خود همیشه بکاپ بگیرید."
+            "• 🚨 <b>بسیار مهم — بکاپ اطلاعات: حتماً همیشه از چت‌ها و فایل‌های مهم خود نسخه پشتیبان (Backup) داشته باشید!</b>"
         )
     return (
         "📌 <b>How to Log In (Step-by-Step — ChatGPT Plus):</b>\n"
@@ -158,7 +158,7 @@ def format_chatgpt_2fa_delivery_guide_html(*, lang: str = "fa") -> str:
         "• <b>Strictly NO WARRANTY (NW):</b> 100% Private (Non-SMS), original webmail not included; no replacement or refund after delivery.\n"
         "• <b>Do NOT Change Settings:</b> Never change email, password, or disable 2FA (can lock the account or trigger email verification).\n"
         "• <b>Single Device Only:</b> Immediately click <b>Log out of all devices</b> after login and use on one device only.\n"
-        "• Always back up important chats and files externally."
+        "• 🚨 <b>IMPORTANT — BACK UP YOUR DATA: Always keep an external backup of all important chats and files!</b>"
     )
 
 

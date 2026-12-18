@@ -275,7 +275,11 @@ async def _render_product_card(
     ).strip()
     if raw_rules:
         rules_heading = await i18n.get_text("shop.rules_heading", lang)
-        rules_block = f"\n{rules_heading}\n{escape_html(raw_rules)}\n"
+        escaped_lines = [
+            f"<b>{ln}</b>" if ln.startswith("🚨") else ln
+            for ln in escape_html(raw_rules).splitlines()
+        ]
+        rules_block = f"\n{rules_heading}\n" + "\n".join(escaped_lines) + "\n"
     else:
         rules_block = ""
 
