@@ -367,6 +367,16 @@ class MuseBalanceDTO(BaseModel):
     chances: int = 0
 
 
+class MuseShopProductDTO(BaseModel):
+    product_id: int = 0
+    type: str = "finished_account"
+    product_name: str = ""
+    tokens: str = ""
+    chances: int = 1
+    stock: int = 0
+    available: bool = False
+
+
 class MuseRedeemResultDTO(BaseModel):
     redemption_id: int = 0
     chances_spent: int = 0
@@ -783,6 +793,14 @@ class MusePartnerClient:
         if not isinstance(data, dict):
             raise MuseAPIError("Unexpected balance response format", error_code="invalid_response")
         return MuseBalanceDTO.model_validate(data)
+
+    async def list_products(self) -> list[MuseShopProductDTO]:
+        """GET /v1/products — inspect live finished-account stock and pricing without spending chances."""
+        data = await self._request("GET", "/v1/products")
+        items = data.get("products", []) if isinstance(data, dict) else []
+        if not isinstance(items, list):
+            return []
+        return [MuseShopProductDTO.model_validate(x) for x in items if isinstance(x, dict)]
 
     async def redeem_account(
         self,
@@ -1364,3 +1382,186 @@ class MuseIntegrationService:
             )
         except Exception:
             return order
+
+    async def _sync_product_manual_stock(
+        self,
+        product_id: int,
+        new_stock: int,
+        *,
+        activate_if_positive: bool = False,
+    ) -> int:
+        """Atomically align Product.manual_stock_count with local warehouse inventory."""
+        if self._session_factory is None:
+            return new_stock
+        from app.database.models import Product
+
+        async with self._session_factory() as session:
+            async with session.begin():
+                prod = (
+                    await session.execute(
+                        select(Product).where(Product.id == product_id).with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if prod is None:
+                    return 0
+                prod.manual_stock_count = max(0, int(new_stock))
+                if activate_if_positive and prod.manual_stock_count > 0:
+                    prod.is_active = True
+                await session.flush()
+                return int(prod.manual_stock_count)
+
+    async def auto_restock_local_warehouse(
+        self,
+        *,
+        shop_service: Any,
+        product_id: int = 163,
+        target_stock: int = 2,
+        api_product_id: int = 120,
+        dry_run: bool = False,
+        bot: Any | None = None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        """Check MusePromote GET /v1/products, keep shop stock synced to local warehouse, and top up to ``target_stock``."""
+        import secrets as _secrets
+        import time as _time
+
+        safe_target = max(1, int(target_stock))
+        local_before = await shop_service.count_available_local_stock(product_id)
+
+        if local_before >= safe_target:
+            synced = await self._sync_product_manual_stock(product_id, local_before)
+            return {
+                "action": "already_stocked",
+                "product_id": product_id,
+                "local_before": local_before,
+                "bought": 0,
+                "local_after": local_before,
+                "manual_stock": synced,
+                "upstream_stock": None,
+                "remaining_chances": None,
+            }
+
+        client = await self.get_client()
+        if not client.api_key:
+            synced = await self._sync_product_manual_stock(product_id, local_before)
+            return {
+                "action": "not_configured",
+                "product_id": product_id,
+                "local_before": local_before,
+                "bought": 0,
+                "local_after": local_before,
+                "manual_stock": synced,
+                "upstream_stock": None,
+                "remaining_chances": None,
+            }
+
+        products = await client.list_products()
+        api_prod = next((p for p in products if p.product_id == api_product_id), None)
+        upstream_stock = int(api_prod.stock) if (api_prod and api_prod.available) else 0
+
+        if upstream_stock <= 0 or api_prod is None or not api_prod.available:
+            synced = await self._sync_product_manual_stock(product_id, local_before)
+            return {
+                "action": "upstream_empty",
+                "product_id": product_id,
+                "local_before": local_before,
+                "bought": 0,
+                "local_after": local_before,
+                "manual_stock": synced,
+                "upstream_stock": 0,
+                "remaining_chances": None,
+            }
+
+        balance = await client.get_balance()
+        unit_chances = max(1, int(api_prod.chances or 1))
+        needed = safe_target - local_before
+        max_affordable = balance.chances // unit_chances
+        to_buy = min(needed, upstream_stock, max_affordable)
+
+        if to_buy <= 0:
+            synced = await self._sync_product_manual_stock(product_id, local_before)
+            await self._notify_admins(
+                bot,
+                settings,
+                f"⚠️ <b>موجودی MusePromote شارژ شد ولی چنس شما کافی نیست!</b>\n"
+                f"📦 موجودی فروشگاه MusePromote (1B): <b>{upstream_stock}</b>\n"
+                f"💎 چنس باقی‌مانده شما: <b>{balance.chances}</b> (نیاز هر اکانت: {unit_chances})\n"
+                f"🏪 موجودی فعلی انبار داخلی: <b>{local_before}</b>",
+            )
+            return {
+                "action": "insufficient_chances",
+                "product_id": product_id,
+                "local_before": local_before,
+                "bought": 0,
+                "local_after": local_before,
+                "manual_stock": synced,
+                "upstream_stock": upstream_stock,
+                "remaining_chances": balance.chances,
+            }
+
+        if dry_run:
+            return {
+                "action": "dry_run_would_buy",
+                "product_id": product_id,
+                "local_before": local_before,
+                "would_buy": to_buy,
+                "upstream_stock": upstream_stock,
+                "remaining_chances": balance.chances,
+            }
+
+        run_tag = f"{int(_time.time())}-{_secrets.token_hex(3)}"
+        bought_ids: list[int] = []
+        last_rem_chances: int | None = balance.chances
+        last_error: str | None = None
+
+        for idx in range(1, to_buy + 1):
+            idem_key = f"restock-{product_id}-{run_tag}-{idx}"
+            try:
+                res = await client.redeem_account(
+                    chances=unit_chances,
+                    product_id=api_product_id,
+                    idempotency_key=idem_key,
+                )
+            except MuseAPIError as exc:
+                last_error = f"{exc.error_code}: {exc.message}"
+                logger.warning("Muse auto-restock redeem %s/%s failed: %s", idx, to_buy, last_error)
+                break
+
+            cred_text = format_redeem_credential_item(res)
+            await shop_service.add_auto_stock(product_id, [cred_text], deduplicate=True)
+            if res.redemption_id:
+                bought_ids.append(res.redemption_id)
+            if res.remaining_chances is not None:
+                last_rem_chances = res.remaining_chances
+
+        local_after = await shop_service.count_available_local_stock(product_id)
+        synced = await self._sync_product_manual_stock(
+            product_id,
+            local_after,
+            activate_if_positive=True,
+        )
+
+        if bought_ids or local_after > local_before:
+            bought_cnt = local_after - local_before if not bought_ids else len(bought_ids)
+            ids_str = ", ".join(f"#{rid}" for rid in bought_ids) or "-"
+            await self._notify_admins(
+                bot,
+                settings,
+                f"✅ <b>شارژ خودکار انبار Muse انجام شد!</b>\n\n"
+                f"🛒 خریداری‌شده از API: <b>{bought_cnt}</b> عدد (<code>{escape_html(ids_str)}</code>)\n"
+                f"🏪 موجودی انبار داخلی و فروشگاه (محصول #{product_id}): <b>{synced}</b> عدد\n"
+                f"💎 چنس باقی‌مانده MusePromote: <b>{last_rem_chances}</b>",
+            )
+
+        return {
+            "action": "restocked" if bought_ids else "redeem_failed",
+            "product_id": product_id,
+            "local_before": local_before,
+            "bought": len(bought_ids),
+            "redemption_ids": bought_ids,
+            "local_after": local_after,
+            "manual_stock": synced,
+            "upstream_stock": upstream_stock,
+            "remaining_chances": last_rem_chances,
+            "error": last_error,
+        }

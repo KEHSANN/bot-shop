@@ -793,3 +793,198 @@ async def test_muse_preloaded_local_stock_delivers_without_calling_sold_out_api(
             if user_id is not None:
                 await s.execute(delete(User).where(User.id == user_id))
             await s.commit()
+
+
+async def test_muse_auto_restock_local_warehouse_cycle(
+    db_session_factory: Any,
+    app_settings: Any,
+) -> None:
+    """Verify full auto-restock lifecycle: 0 when empty -> buy 2 when stocked -> no overbuy -> top-up 1 after sale."""
+    from app.database.models import ProductStock
+
+    user_svc = UserService(db_session_factory, settings=app_settings)
+    shop_svc = ShopService(db_session_factory, encryption_key=generate_fernet_key())
+    tg_id = 7_800_000_000 + secrets.randbelow(900_000)
+
+    cat_id: int | None = None
+    prod_id: int | None = None
+    user_id: int | None = None
+    try:
+        user = await user_svc.upsert_telegram_user(
+            UserCreateOrUpdateDTO(telegram_id=tg_id, username="restock_buyer", first_name="Buyer", language_code="fa")
+        )
+        user_id = user.id
+        await user_svc.adjust_balance(
+            BalanceAdjustmentDTO(
+                user_id=user.id,
+                currency=Currency.USD,
+                amount=Decimal("5.00"),
+                admin_id=1,
+                note="Fund",
+            )
+        )
+        cat = await shop_svc.create_category(
+            CategoryCreateDTO(slug=f"rstk-cat-{secrets.token_hex(3)}", names_json={"fa": "Muse", "en": "Muse"})
+        )
+        cat_id = cat.id
+        prod = await shop_svc.create_product(
+            ProductCreateDTO(
+                category_id=cat.id,
+                slug=f"rstk-acc-{secrets.token_hex(3)}",
+                delivery_type=DeliveryType.MANUAL,
+                manual_prompt_key="muse_api:redeem_1b",
+                price_usd=Decimal("0.40"),
+                price_irt=Decimal("50000"),
+                manual_stock_count=5,
+                titles_json={"fa": "🎵 اکانت Muse", "en": "🎵 Muse"},
+            )
+        )
+        prod_id = prod.id
+
+        state_box: dict[str, Any] = {
+            "upstream_stock": 0,
+            "chances": 10,
+            "redeem_keys": [],
+            "seq": 100,
+        }
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/products":
+                st = state_box["upstream_stock"]
+                return httpx.Response(
+                    200,
+                    json={
+                        "products": [
+                            {
+                                "product_id": 120,
+                                "type": "finished_account",
+                                "product_name": "MUSE AI 1B TOKEN (NW)",
+                                "tokens": "10亿",
+                                "chances": 1,
+                                "stock": st,
+                                "available": st > 0,
+                            }
+                        ]
+                    },
+                )
+            if request.url.path == "/v1/balance":
+                return httpx.Response(200, json={"user_id": 1, "username": "shop", "chances": state_box["chances"]})
+            if request.url.path == "/v1/redeem":
+                body = json.loads(request.content.decode())
+                state_box["redeem_keys"].append(body["idempotency_key"])
+                state_box["seq"] += 1
+                state_box["upstream_stock"] -= 1
+                state_box["chances"] -= 1
+                seq = state_box["seq"]
+                return httpx.Response(
+                    201,
+                    json={
+                        "redemption_id": seq,
+                        "chances_spent": 1,
+                        "product_id": 120,
+                        "product_name": "MUSE AI 1B TOKEN (NW)",
+                        "credential": f"auto{seq}@muse2.top|https://inbox.example-site.co/code?email=auto{seq}%40muse2.top",
+                        "credential_kind": "link",
+                        "remaining_chances": state_box["chances"],
+                        "status": "done",
+                        "deduped": False,
+                    },
+                )
+            return httpx.Response(404, json={"error": "not_found"})
+
+        muse_svc = MuseIntegrationService(
+            session_factory=db_session_factory,
+            settings=app_settings,
+            client_override=MusePartnerClient(
+                api_key="test-key",
+                transport=httpx.MockTransport(_handler),
+            ),
+        )
+        bot_mock = MagicMock()
+        bot_mock.send_message = AsyncMock()
+
+        # 1) Upstream empty -> sets manual_stock_count to 0 and buys nothing
+        res1 = await muse_svc.auto_restock_local_warehouse(
+            shop_service=shop_svc,
+            product_id=prod.id,
+            target_stock=2,
+            bot=bot_mock,
+            settings=app_settings,
+        )
+        assert res1["action"] == "upstream_empty"
+        assert res1["bought"] == 0
+        assert (await shop_svc.get_product_detail(prod.id)).manual_stock_count == 0
+
+        # 2) Upstream restocks (5 available) -> buys exactly 2 into ProductStock & sets manual_stock_count=2
+        state_box["upstream_stock"] = 5
+        res2 = await muse_svc.auto_restock_local_warehouse(
+            shop_service=shop_svc,
+            product_id=prod.id,
+            target_stock=2,
+            bot=bot_mock,
+            settings=app_settings,
+        )
+        assert res2["action"] == "restocked"
+        assert res2["bought"] == 2
+        assert len(set(state_box["redeem_keys"])) == 2
+        assert await shop_svc.count_available_local_stock(prod.id) == 2
+        assert (await shop_svc.get_product_detail(prod.id)).manual_stock_count == 2
+
+        # 3) Running again while warehouse already has 2 -> buys 0 (no overspend!)
+        res3 = await muse_svc.auto_restock_local_warehouse(
+            shop_service=shop_svc,
+            product_id=prod.id,
+            target_stock=2,
+            bot=bot_mock,
+            settings=app_settings,
+        )
+        assert res3["action"] == "already_stocked"
+        assert res3["bought"] == 0
+        assert len(state_box["redeem_keys"]) == 2
+
+        # 4) Customer buys 1 -> consumes from local warehouse FIRST (no new redeem API call!)
+        detail = await shop_svc.get_product_detail(prod.id)
+        spec = detect_muse_product_spec(detail)
+        assert spec is not None
+        outcome = await muse_svc.fulfill_order(
+            shop_service=shop_svc,
+            user=await user_svc.get_by_id(user.id),
+            product=detail,
+            spec=spec,
+            quantity=1,
+            currency=Currency.USD,
+            lang="fa",
+        )
+        assert outcome.order.status == OrderStatus.COMPLETED
+        assert len(state_box["redeem_keys"]) == 2  # Zero upstream API calls!
+        assert await shop_svc.count_available_local_stock(prod.id) == 1
+        assert (await shop_svc.get_product_detail(prod.id)).manual_stock_count == 1
+
+        # 5) Next 3h restock run sees local=1 -> buys only 1 more to bring warehouse back to 2
+        res4 = await muse_svc.auto_restock_local_warehouse(
+            shop_service=shop_svc,
+            product_id=prod.id,
+            target_stock=2,
+            bot=bot_mock,
+            settings=app_settings,
+        )
+        assert res4["action"] == "restocked"
+        assert res4["bought"] == 1
+        assert await shop_svc.count_available_local_stock(prod.id) == 2
+        assert (await shop_svc.get_product_detail(prod.id)).manual_stock_count == 2
+    finally:
+        async with db_session_factory() as s:
+            if user_id is not None:
+                from sqlalchemy import select as _select
+
+                await s.execute(delete(OrderItem).where(OrderItem.order_id.in_(_select(Order.id).where(Order.user_id == user_id))))
+                await s.execute(delete(Order).where(Order.user_id == user_id))
+                await s.execute(delete(WalletLedger).where(WalletLedger.user_id == user_id))
+            if prod_id is not None:
+                await s.execute(delete(ProductStock).where(ProductStock.product_id == prod_id))
+                await s.execute(delete(Product).where(Product.id == prod_id))
+            if cat_id is not None:
+                await s.execute(delete(Category).where(Category.id == cat_id))
+            if user_id is not None:
+                await s.execute(delete(User).where(User.id == user_id))
+            await s.commit()
