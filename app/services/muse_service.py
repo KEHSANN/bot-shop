@@ -995,30 +995,42 @@ class MuseIntegrationService:
                 raise ValidationError(plain_err or "Invalid invite code")
             normalized_code = norm
 
-        client = await self.get_client()
-        if not client.api_key:
-            raise ValidationError(localize_muse_error("not_configured", lang=lang))
+        local_available = 0
+        if spec.mode == "redeem":
+            count_fn = getattr(shop_service, "count_available_local_stock", None)
+            if callable(count_fn):
+                try:
+                    local_available = max(0, int(await count_fn(product.id)))
+                except Exception:
+                    local_available = 0
 
-        required_chances = quantity * spec.chances_per_unit
-        try:
-            balance = await client.get_balance()
-        except MuseAPIError as exc:
-            await self._notify_admins(
-                bot,
-                settings,
-                f"⚠️ <b>Muse API Balance Check Failed</b>\nCode: <code>{escape_html(exc.error_code)}</code>\nDetail: {escape_html(exc.message)}",
-            )
-            raise ValidationError(localize_muse_error(exc.error_code, lang=lang)) from exc
+        api_needed = max(0, quantity - local_available) if spec.mode == "redeem" else quantity
+        client: MusePartnerClient | None = None
+        if api_needed > 0:
+            client = await self.get_client()
+            if not client.api_key:
+                raise ValidationError(localize_muse_error("not_configured", lang=lang))
 
-        if balance.chances < required_chances:
-            await self._notify_admins(
-                bot,
-                settings,
-                f"⚠️ <b>Low Muse API Chances!</b>\n"
-                f"Required: <b>{required_chances}</b> | Remaining: <b>{balance.chances}</b>\n"
-                f"Customer User #{user.id} attempted to buy {quantity}× <code>{escape_html(product.slug)}</code>.",
-            )
-            raise ValidationError(localize_muse_error("insufficient_chances", lang=lang))
+            required_chances = api_needed * spec.chances_per_unit
+            try:
+                balance = await client.get_balance()
+            except MuseAPIError as exc:
+                await self._notify_admins(
+                    bot,
+                    settings,
+                    f"⚠️ <b>Muse API Balance Check Failed</b>\nCode: <code>{escape_html(exc.error_code)}</code>\nDetail: {escape_html(exc.message)}",
+                )
+                raise ValidationError(localize_muse_error(exc.error_code, lang=lang)) from exc
+
+            if balance.chances < required_chances:
+                await self._notify_admins(
+                    bot,
+                    settings,
+                    f"⚠️ <b>Low Muse API Chances!</b>\n"
+                    f"Required: <b>{required_chances}</b> | Remaining: <b>{balance.chances}</b>\n"
+                    f"Customer User #{user.id} attempted to buy {quantity}× <code>{escape_html(product.slug)}</code>.",
+                )
+                raise ValidationError(localize_muse_error("insufficient_chances", lang=lang))
 
         # Step 1: Atomic wallet debit & order creation
         purchase_res = await shop_service.purchase_product(
@@ -1032,33 +1044,47 @@ class MuseIntegrationService:
         )
         order = purchase_res.order
 
-        # Step 2A: Redeem N finished Muse accounts (each with its own unique idempotency_key)
+        # Step 2A: Deliver preloaded local ProductStock first, then redeem any remaining units via Muse API
         if spec.mode == "redeem":
+            local_payloads: list[str] = []
+            pop_fn = getattr(shop_service, "pop_preloaded_stock_items", None)
+            if local_available > 0 and callable(pop_fn):
+                try:
+                    local_payloads = list(await pop_fn(product.id, quantity, order.id))
+                except Exception as exc:
+                    logger.warning("Failed popping local preloaded stock for order %s: %s", order.id, exc)
+                    local_payloads = []
+
+            remaining_for_api = max(0, quantity - len(local_payloads))
             succeeded: list[MuseRedeemResultDTO] = []
             last_error: MuseAPIError | None = None
 
-            for idx in range(1, quantity + 1):
-                idem_key = f"ord-{order.id}-item-{idx}"
-                try:
-                    redeem_res = await client.redeem_account(
-                        chances=spec.chances_per_unit,
-                        product_id=spec.api_product_id,
-                        idempotency_key=idem_key,
-                    )
-                    succeeded.append(redeem_res)
-                except MuseAPIError as exc:
-                    last_error = exc
-                    logger.warning(
-                        "Muse redeem failed on order %s item %s/%s: code=%s msg=%s",
-                        order.order_number,
-                        idx,
-                        quantity,
-                        exc.error_code,
-                        exc.message,
-                    )
-                    break
+            if remaining_for_api > 0:
+                if client is None:
+                    client = await self.get_client()
+                for idx in range(1, remaining_for_api + 1):
+                    idem_key = f"ord-{order.id}-item-{len(local_payloads) + idx}"
+                    try:
+                        redeem_res = await client.redeem_account(
+                            chances=spec.chances_per_unit,
+                            product_id=spec.api_product_id,
+                            idempotency_key=idem_key,
+                        )
+                        succeeded.append(redeem_res)
+                    except MuseAPIError as exc:
+                        last_error = exc
+                        logger.warning(
+                            "Muse redeem failed on order %s item %s/%s: code=%s msg=%s",
+                            order.order_number,
+                            len(local_payloads) + idx,
+                            quantity,
+                            exc.error_code,
+                            exc.message,
+                        )
+                        break
 
-            if not succeeded:
+            total_delivered = len(local_payloads) + len(succeeded)
+            if total_delivered == 0:
                 err_code = last_error.error_code if last_error else "redeem_failed"
                 try:
                     await shop_service.cancel_and_refund_order(
@@ -1077,15 +1103,24 @@ class MuseIntegrationService:
                 )
                 raise ValidationError(localize_muse_error(err_code, lang=lang))
 
-            delivered_payloads = [
-                format_redeem_credential_item(item, index=i if quantity > 1 else None)
-                for i, item in enumerate(succeeded, start=1)
-            ]
-            redemption_ids = ",".join(str(r.redemption_id) for r in succeeded if r.redemption_id)
-            rem_chances = succeeded[-1].remaining_chances
+            delivered_payloads: list[str] = []
+            for idx_loc, raw_loc in enumerate(local_payloads, start=1):
+                delivered_payloads.append(f"#{idx_loc} {raw_loc}" if quantity > 1 else raw_loc)
+            for idx_api, item in enumerate(succeeded, start=len(local_payloads) + 1):
+                delivered_payloads.append(
+                    format_redeem_credential_item(item, index=idx_api if quantity > 1 else None)
+                )
 
-            if len(succeeded) == quantity:
-                note = f"Muse API auto-delivered ({len(succeeded)}/{quantity}) | redemptions=[{redemption_ids}]"
+            redemption_ids = ",".join(str(r.redemption_id) for r in succeeded if r.redemption_id)
+            rem_chances = succeeded[-1].remaining_chances if succeeded else None
+
+            if total_delivered == quantity:
+                if succeeded and local_payloads:
+                    note = f"Local+Muse API auto-delivered ({total_delivered}/{quantity}) | local={len(local_payloads)} | redemptions=[{redemption_ids}]"
+                elif local_payloads:
+                    note = f"Local stock auto-delivered ({total_delivered}/{quantity})"
+                else:
+                    note = f"Muse API auto-delivered ({len(succeeded)}/{quantity}) | redemptions=[{redemption_ids}]"
                 completed_order = await shop_service.complete_api_order(
                     order.id,
                     delivered_payloads,
@@ -1102,15 +1137,15 @@ class MuseIntegrationService:
                     delivered_items=delivered_payloads,
                     new_balance=purchase_res.new_balance,
                     mode="redeem",
-                    redemption_results=succeeded,
+                    redemption_results=succeeded or None,
                 )
 
             # Partial fulfillment: deliver what succeeded and atomically refund the remaining units
-            undelivered = quantity - len(succeeded)
+            undelivered = quantity - total_delivered
             err_code = last_error.error_code if last_error else "redeem_failed"
             note = (
-                f"Muse API partial delivery ({len(succeeded)}/{quantity}); "
-                f"{undelivered} refunded ({err_code}) | redemptions=[{redemption_ids}]"
+                f"Muse API partial delivery ({total_delivered}/{quantity}); "
+                f"{undelivered} refunded ({err_code}) | local={len(local_payloads)} | redemptions=[{redemption_ids}]"
             )
             completed_order, refunded_amount = await shop_service.complete_partial_api_order(
                 order.id,
@@ -1121,7 +1156,7 @@ class MuseIntegrationService:
             await self._notify_admins(
                 bot,
                 settings,
-                f"⚠️ <b>Muse Partial Redeem ({len(succeeded)}/{quantity})</b>\n"
+                f"⚠️ <b>Muse Partial Redeem ({total_delivered}/{quantity})</b>\n"
                 f"Order: <code>{escape_html(order.order_number)}</code> (User #{user.id})\n"
                 f"Refunded {undelivered} unit(s): <b>{refunded_amount} {currency.value}</b>\n"
                 f"Error: <code>{escape_html(err_code)}</code>",
@@ -1133,10 +1168,12 @@ class MuseIntegrationService:
                 mode="redeem",
                 refunded_units=undelivered,
                 refunded_amount=refunded_amount,
-                redemption_results=succeeded,
+                redemption_results=succeeded or None,
             )
 
         # Step 2B: Queue Muse Boost on customer's 6-char invite_code
+        if client is None:
+            client = await self.get_client()
         idem_key = f"boost-ord-{order.id}"
         try:
             boost_res = await client.create_boost(

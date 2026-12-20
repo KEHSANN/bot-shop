@@ -635,9 +635,11 @@ class ShopService:
                 ).scalar_one_or_none()
                 if product is None:
                     raise NotFoundError(f"Product {product_id} not found")
-                if product.delivery_type != DeliveryType.AUTO.value:
+                if product.delivery_type != DeliveryType.AUTO.value and not (
+                    (product.manual_prompt_key or "").strip().lower().startswith(("muse_api:redeem", "lootpaglu_api:"))
+                ):
                     raise ValidationError(
-                        "Auto-delivery stock can only be added to auto-delivery products"
+                        "Auto-delivery stock can only be added to auto-delivery or API-redeem products"
                     )
 
                 cleaned_items = [str(item).strip() for item in payloads if str(item).strip()]
@@ -1339,6 +1341,54 @@ class ShopService:
                 )
             ).scalars().all()
             return [self._to_order_dto(row, decrypt_items=False) for row in rows]
+
+    async def count_available_local_stock(self, product_id: int) -> int:
+        """Count AVAILABLE rows in product_stock for a product (used for preloaded stock priority)."""
+        async with self._session_factory() as session:
+            cnt = (
+                await session.execute(
+                    select(func.count(ProductStock.id)).where(
+                        ProductStock.product_id == product_id,
+                        ProductStock.status == StockStatus.AVAILABLE.value,
+                    )
+                )
+            ).scalar_one()
+            return int(cnt or 0)
+
+    async def pop_preloaded_stock_items(
+        self,
+        product_id: int,
+        quantity: int,
+        order_id: int,
+    ) -> list[str]:
+        """Atomically allocate up to ``quantity`` preloaded ProductStock rows for an order."""
+        if quantity <= 0:
+            return []
+        now = datetime.now(UTC)
+        async with self._session_factory() as session:
+            async with session.begin():
+                rows = list(
+                    (
+                        await session.execute(
+                            select(ProductStock)
+                            .where(
+                                ProductStock.product_id == product_id,
+                                ProductStock.status == StockStatus.AVAILABLE.value,
+                            )
+                            .order_by(ProductStock.id.asc())
+                            .limit(int(quantity))
+                            .with_for_update(skip_locked=True)
+                        )
+                    ).scalars().all()
+                )
+                delivered: list[str] = []
+                for row in rows:
+                    delivered.append(decrypt_secret(row.encrypted_payload, self._encryption_key))
+                    row.status = StockStatus.DELIVERED.value
+                    row.order_id = order_id
+                    row.delivered_at = now
+                await session.flush()
+                return delivered
 
     async def list_orders(
         self,

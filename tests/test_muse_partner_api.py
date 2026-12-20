@@ -685,3 +685,111 @@ async def test_fetch_inbox_verification_code_and_bot_handler_idor(monkeypatch: p
     cb_w2.answer.assert_awaited_once()
     assert cb_w2.answer.call_args.kwargs.get("show_alert") is True
     cb_w2.message.edit_text.assert_not_awaited()
+
+
+async def test_muse_preloaded_local_stock_delivers_without_calling_sold_out_api(
+    db_session_factory: Any,
+    app_settings: Any,
+) -> None:
+    """Preloaded local ProductStock on a muse_api:redeem_1b product delivers cleanly even if upstream is sold_out."""
+    from app.database.models import ProductStock
+
+    user_svc = UserService(db_session_factory, settings=app_settings)
+    shop_svc = ShopService(db_session_factory, encryption_key=generate_fernet_key())
+    tg_id = 7_700_000_000 + secrets.randbelow(900_000)
+
+    cat_id: int | None = None
+    prod_id: int | None = None
+    user_id: int | None = None
+    try:
+        user = await user_svc.upsert_telegram_user(
+            UserCreateOrUpdateDTO(telegram_id=tg_id, username="local_muse", first_name="Local", language_code="fa")
+        )
+        user_id = user.id
+        await user_svc.adjust_balance(
+            BalanceAdjustmentDTO(
+                user_id=user.id,
+                currency=Currency.USD,
+                amount=Decimal("2.00"),
+                admin_id=1,
+                note="Test fund",
+            )
+        )
+        cat = await shop_svc.create_category(
+            CategoryCreateDTO(slug=f"mloc-cat-{secrets.token_hex(3)}", names_json={"fa": "Muse", "en": "Muse"})
+        )
+        cat_id = cat.id
+        prod = await shop_svc.create_product(
+            ProductCreateDTO(
+                category_id=cat.id,
+                slug=f"mloc-acc-{secrets.token_hex(3)}",
+                delivery_type=DeliveryType.MANUAL,
+                manual_prompt_key="muse_api:redeem_1b",
+                price_usd=Decimal("0.40"),
+                price_irt=Decimal("50000"),
+                manual_stock_count=1,
+                titles_json={"fa": "🎵 اکانت Muse", "en": "🎵 Muse"},
+            )
+        )
+        prod_id = prod.id
+        preloaded_cred = "preloaded@demo.top|https://inbox.example-site.co/code?email=preloaded%40demo.top"
+        imp = await shop_svc.add_auto_stock(prod.id, [preloaded_cred], deduplicate=True)
+        assert imp.added == 1
+        assert await shop_svc.count_available_local_stock(prod.id) == 1
+
+        # Upstream MusePromote API always returns 409 sold_out and MUST NOT be called when local stock satisfies qty
+        api_calls = {"count": 0}
+
+        def _sold_out_handler(request: httpx.Request) -> httpx.Response:
+            api_calls["count"] += 1
+            return httpx.Response(409, json={"error": "sold_out"})
+
+        muse_svc = MuseIntegrationService(
+            session_factory=db_session_factory,
+            settings=app_settings,
+            client_override=MusePartnerClient(
+                api_key="test-key",
+                transport=httpx.MockTransport(_sold_out_handler),
+            ),
+        )
+        detail = await shop_svc.get_product_detail(prod.id)
+        spec = detect_muse_product_spec(detail)
+        assert spec is not None
+
+        outcome = await muse_svc.fulfill_order(
+            shop_service=shop_svc,
+            user=await user_svc.get_by_id(user.id),
+            product=detail,
+            spec=spec,
+            quantity=1,
+            currency=Currency.USD,
+            lang="fa",
+        )
+        assert api_calls["count"] == 0
+        assert outcome.order.status == OrderStatus.COMPLETED
+        assert outcome.delivered_items == [preloaded_cred]
+        assert await shop_svc.count_available_local_stock(prod.id) == 0
+        assert (await shop_svc.get_product_detail(prod.id)).manual_stock_count == 0
+        # Delivered credential produces auto-watch code button cleanly
+        code_rows = build_inbox_code_rows(outcome.order.id, outcome.delivered_items, lang_code="fa")
+        assert any(
+            btn.callback_data == OrderCB(id=outcome.order.id, action="watch_0").pack()
+            for row in code_rows
+            for btn in row
+        )
+    finally:
+        async with db_session_factory() as s:
+            if user_id is not None:
+                from sqlalchemy import select as _select
+
+                await s.execute(delete(OrderItem).where(OrderItem.order_id.in_(_select(Order.id).where(Order.user_id == user_id))))
+                await s.execute(delete(Order).where(Order.user_id == user_id))
+                await s.execute(delete(WalletLedger).where(WalletLedger.user_id == user_id))
+            if prod_id is not None:
+                await s.execute(delete(ProductStock).where(ProductStock.product_id == prod_id))
+                await s.execute(delete(Product).where(Product.id == prod_id))
+            if cat_id is not None:
+                await s.execute(delete(Category).where(Category.id == cat_id))
+            if user_id is not None:
+                await s.execute(delete(User).where(User.id == user_id))
+            await s.commit()
