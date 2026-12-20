@@ -734,7 +734,7 @@ async def test_muse_preloaded_local_stock_delivers_without_calling_sold_out_api(
         prod_id = prod.id
         preloaded_cred = "preloaded@demo.top|https://inbox.example-site.co/code?email=preloaded%40demo.top"
         imp = await shop_svc.add_auto_stock(prod.id, [preloaded_cred], deduplicate=True)
-        assert imp.added == 1
+        assert imp.added_count == 1
         assert await shop_svc.count_available_local_stock(prod.id) == 1
 
         # Upstream MusePromote API always returns 409 sold_out and MUST NOT be called when local stock satisfies qty
