@@ -531,6 +531,32 @@ def test_inbox_credential_parser_ssrf_guard_and_otp_extraction() -> None:
     )
     assert extract_verification_code_from_body("کد تأیید شما: 654321")[0] == "654321"
 
+    # Dedicated HTML inbox widget with <div id="code">——</div> must NOT return stale archived email codes
+    stale_html = (
+        '<html><body><div class="code" id="code">——</div>'
+        '<div class="msg">暂无新验证码</div>'
+        '<ul id="list"><li>Confirm your email: Confirmation code 629345</li></ul></body></html>'
+    )
+    assert extract_verification_code_from_body(stale_html, content_type="text/html") == (None, "")
+    fresh_html = (
+        '<html><body><div class="code" id="code">884219</div>'
+        '<ul id="list"><li>Old code 629345</li></ul></body></html>'
+    )
+    assert extract_verification_code_from_body(fresh_html, content_type="text/html")[0] == "884219"
+    spanned_html = (
+        '<html><body><div class="code" id="code">'
+        "<span>7</span><span>3</span><span>9</span><span>1</span><span>0</span><span>4</span>"
+        "</div>"
+        '<ul id="list"><li>Old code 629345</li></ul></body></html>'
+    )
+    assert extract_verification_code_from_body(spanned_html, content_type="text/html")[0] == "739104"
+    spaced_spanned_html = (
+        '<html><body><div class="code" id="code">'
+        "<span>7</span> <span>3</span> <span>9</span> <span>1</span> <span>0</span> <span>4</span>"
+        "</div></body></html>"
+    )
+    assert extract_verification_code_from_body(spaced_spanned_html, content_type="text/html")[0] == "739104"
+
     # Button payload size <= 64 bytes and auto-watch-only button (no manual code_ button)
     rows = build_inbox_code_rows(123456, [p2.raw], lang_code="fa")
     assert len(rows) == 2

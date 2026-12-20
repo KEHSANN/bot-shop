@@ -42,6 +42,10 @@ _SIX_DIGIT_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 _GENERIC_OTP_RE = re.compile(r"(?<!\d)(\d{4,8})(?!\d)")
 _DIRECT_SHORT_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,8}$")
 _TOTP_SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}=*$")
+_HTML_CODE_ELEMENT_RE = re.compile(
+    r"<(div|span|p|strong|code)\b[^>]*\bid\s*=\s*['\"]code['\"][^>]*>(.*?)</\1>",
+    re.IGNORECASE | re.DOTALL,
+)
 
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _ACTIVE_CODE_WATCHERS: dict[tuple[int, int], asyncio.Task[Any]] = {}
@@ -230,6 +234,24 @@ def extract_verification_code_from_body(
             pass
 
     if "html" in ct or ("<" in raw and ">" in raw):
+        # Dedicated HTML inbox widgets (e.g. xiaofeng-ai) place the live OTP inside <div id="code">...</div>
+        # while listing older archived emails below in <ul id="list">. Respect id="code" exclusively so
+        # stale archived codes are never returned when id="code" still shows "——" / empty.
+        code_el = _HTML_CODE_ELEMENT_RE.search(raw)
+        if code_el is not None:
+            raw_inner = code_el.group(2)
+            # Join adjacent digit spans (e.g. <span>8</span><span>8</span>...) without inserting spaces
+            inner_joined = re.sub(r"\s+", " ", html.unescape(_HTML_TAG_RE.sub("", raw_inner))).strip()
+            if _DIRECT_SHORT_CODE_RE.fullmatch(inner_joined) and any(ch.isdigit() for ch in inner_joined):
+                return inner_joined, inner_joined
+            if re.fullmatch(r"(?:\d\s*){4,8}", inner_joined):
+                compact_digits = re.sub(r"\s+", "", inner_joined)
+                return compact_digits, compact_digits
+            inner_spaced = re.sub(r"\s+", " ", html.unescape(_HTML_TAG_RE.sub(" ", raw_inner))).strip()
+            m_inner = _GENERIC_OTP_RE.search(inner_spaced)
+            if m_inner:
+                return m_inner.group(1), inner_spaced[:300]
+            return None, ""
         no_script = _SCRIPT_STYLE_RE.sub(" ", raw)
         stripped = html.unescape(_HTML_TAG_RE.sub(" ", no_script))
     else:
