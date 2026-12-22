@@ -23,6 +23,7 @@ COPY --chown=appuser:appuser migrations ./migrations
 COPY --chown=appuser:appuser app ./app
 COPY --chown=appuser:appuser scripts/entrypoint.sh ./scripts/entrypoint.sh
 COPY --chown=appuser:appuser scripts/muse_auto_restock.py ./scripts/muse_auto_restock.py
+COPY --chown=appuser:appuser scripts/lootpaglu_stock_sync.py ./scripts/lootpaglu_stock_sync.py
 
 RUN chmod +x /app/scripts/entrypoint.sh \
     && mkdir -p /app/uploads \

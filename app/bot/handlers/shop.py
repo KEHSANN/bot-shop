@@ -66,6 +66,7 @@ from app.services.lootpaglu_service import (
     LootPagluIntegrationService,
     detect_lootpaglu_product_spec,
     format_chatgpt_2fa_delivery_guide_html,
+    is_full_warranty_chatgpt_product,
 )
 from app.services.muse_service import (
     CODE_WATCH_COOLDOWN_SECONDS,
@@ -813,9 +814,19 @@ async def cb_purchase_product(
             lang_code=lang,
         )
         is_2fa_delivery = has_2fa_secret_credentials(outcome.delivered_items)
+        is_fw_chatgpt = is_full_warranty_chatgpt_product(product)
         extra_rows = list(code_rows)
         if is_2fa_delivery:
             extra_rows.extend(_build_chatgpt_2fa_rows(lang))
+        elif is_fw_chatgpt:
+            extra_rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="🌐 ورود به ChatGPT" if lang == "fa" else "🌐 Open ChatGPT",
+                        url="https://chatgpt.com/",
+                    )
+                ]
+            )
         post_kb = build_post_purchase_kb(
             category_id=product.category_id,
             order_history_text=await i18n.get_text("btn.order_history", lang),
@@ -853,8 +864,12 @@ async def cb_purchase_product(
             )
 
         follow_up_guide: str | None = None
-        if is_2fa_delivery:
-            guide_html = format_chatgpt_2fa_delivery_guide_html(lang=lang)
+        if is_2fa_delivery or is_fw_chatgpt:
+            guide_html = format_chatgpt_2fa_delivery_guide_html(
+                lang=lang,
+                full_warranty=is_fw_chatgpt,
+                include_2fa=is_2fa_delivery,
+            )
             if len(text) + len(guide_html) + 2 <= 4000:
                 text = f"{text}\n\n{guide_html}"
             else:

@@ -38,6 +38,7 @@ from app.services.lootpaglu_service import (
     detect_lootpaglu_product_spec,
     encrypt_lootpaglu_api_key,
     format_chatgpt_2fa_delivery_guide_html,
+    is_full_warranty_chatgpt_product,
     mask_lootpaglu_api_key,
 )
 from app.services.muse_service import (
@@ -602,3 +603,161 @@ def select_order_ids_stmt(user_id: int) -> Any:
     from sqlalchemy import select
 
     return select(Order.id).where(Order.user_id == user_id)
+
+
+def test_full_warranty_detection_and_delivery_guide() -> None:
+    fw_prod = ProductDetailDTO(
+        id=901,
+        category_id=1,
+        slug="chatgpt-plus-1m-fw",
+        delivery_type=DeliveryType.MANUAL,
+        manual_prompt_key="lootpaglu_api:Paglu_11",
+        price_usd=Decimal("10.00"),
+        price_irt=Decimal("3000000"),
+        color_emoji="🛡️",
+        color_hex="#10b981",
+        is_pinned=True,
+        is_active=True,
+        sort_order=59,
+        manual_stock_count=1,
+        low_stock_threshold=2,
+        sold_count=0,
+        titles_json={"fa": "اکانت ChatGPT Plus یک‌ماهه (فول گارانتی)", "en": "ChatGPT Plus 1M (Full Warranty)"},
+        descriptions_json={},
+        rules_json={},
+        manual_prompts_json={},
+    )
+    nw_prod = fw_prod.model_copy(
+        update={
+            "slug": "chatgpt-api-test",
+            "manual_prompt_key": "lootpaglu_api:chatgpt",
+            "titles_json": {"fa": "اکانت ChatGPT Plus Pix", "en": "ChatGPT Plus Pix (NW)"},
+        }
+    )
+    assert is_full_warranty_chatgpt_product(fw_prod) is True
+    assert is_full_warranty_chatgpt_product(nw_prod) is False
+
+    guide_fa_fw = format_chatgpt_2fa_delivery_guide_html(lang="fa", full_warranty=True, include_2fa=True)
+    assert "فول گارانتی ۱ ماهه" in guide_fa_fw
+    assert "بدون گارانتی" not in guide_fa_fw
+    assert "https://2fa.live/" in guide_fa_fw
+
+    guide_en_fw_no2fa = format_chatgpt_2fa_delivery_guide_html(lang="en", full_warranty=True, include_2fa=False)
+    assert "1-Month Full Warranty (FW)" in guide_en_fw_no2fa
+    assert "NO WARRANTY" not in guide_en_fw_no2fa
+    assert "2fa.live" not in guide_en_fw_no2fa
+
+
+@pytest.mark.asyncio
+async def test_lootpaglu_stock_sync_updates_both_auto_heals_id_and_notifies_transitions(
+    db_session_factory: Any,
+    app_settings: Any,
+) -> None:
+    enc_key = generate_fernet_key()
+    shop_svc = ShopService(db_session_factory, encryption_key=enc_key)
+    tag = secrets.token_hex(4)
+
+    cat = await shop_svc.create_category(
+        CategoryCreateDTO(slug=f"lp-sync-cat-{tag}", names_json={"en": "LP Sync", "fa": "سینک"})
+    )
+    prod_nw = await shop_svc.create_product(
+        ProductCreateDTO(
+            category_id=cat.id,
+            slug=f"chatgpt-nw-{tag}",
+            delivery_type=DeliveryType.MANUAL,
+            manual_prompt_key="lootpaglu_api:Paglu_20",
+            price_usd=Decimal("3.50"),
+            price_irt=Decimal("1050000"),
+            manual_stock_count=6,
+            is_active=False,
+            titles_json={"en": "ChatGPT Plus Pix (NW)", "fa": "چت‌جی‌پی‌تی NW"},
+        )
+    )
+    prod_fw = await shop_svc.create_product(
+        ProductCreateDTO(
+            category_id=cat.id,
+            slug=f"chatgpt-plus-1m-fw-{tag}",
+            delivery_type=DeliveryType.MANUAL,
+            manual_prompt_key="lootpaglu_api:Paglu_11",
+            price_usd=Decimal("10.00"),
+            price_irt=Decimal("3000000"),
+            manual_stock_count=0,
+            is_active=True,
+            titles_json={"en": "ChatGPT Plus 1M (FW)", "fa": "چت‌جی‌پی‌تی فول گارانتی"},
+        )
+    )
+
+    try:
+        # Upstream: NW is 0 (under Paglu_20), FW shifted from Paglu_11 -> Paglu_99 with stock=3
+        upstream_payload: dict[str, Any] = {
+            "status": "success",
+            "services": [
+                {
+                    "service_id": "Paglu_20",
+                    "name": "ChatGPT Plus Pix (NW)",
+                    "available_stock": 0,
+                    "prices": {"upiPrice": 150, "cryptoPrice": 1.5},
+                },
+                {
+                    "service_id": "Paglu_99",
+                    "name": "ChatGPT Plus 1M (FW)",
+                    "available_stock": 3,
+                    "prices": {"upiPrice": 799, "cryptoPrice": 7.99},
+                },
+            ],
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/api/v1/products"
+            return httpx.Response(200, json=upstream_payload)
+
+        client = LootPagluClient(
+            api_key="LootPaglu_sync_key",
+            base_url="https://lootpaglu.in",
+            transport=httpx.MockTransport(handler),
+        )
+        lp_svc = LootPagluIntegrationService(
+            session_factory=db_session_factory,
+            settings=app_settings,
+            client_override=client,
+        )
+        bot = MagicMock()
+        bot.send_message = AsyncMock()
+        hints = {
+            prod_nw.id: "ChatGPT Plus Pix (NW)",
+            prod_fw.id: "ChatGPT Plus 1M (FW)",
+        }
+
+        # Run 1: NW 6 -> 0 (sold out), FW 0 -> 3 AND auto-relinked Paglu_11 -> Paglu_99
+        res1 = await lp_svc.sync_products_stock(
+            product_ids=[prod_nw.id, prod_fw.id],
+            service_name_hints=hints,
+            bot=bot,
+            settings=app_settings,
+        )
+        assert res1["action"] == "updated"
+        p_nw_after = await shop_svc.get_product_detail(prod_nw.id)
+        p_fw_after = await shop_svc.get_product_detail(prod_fw.id)
+        assert p_nw_after.manual_stock_count == 0
+        assert p_nw_after.is_active is False  # Preserves admin manual toggle
+        assert p_fw_after.manual_stock_count == 3
+        assert p_fw_after.is_active is True
+        assert p_fw_after.manual_prompt_key == "lootpaglu_api:Paglu_99"
+        if app_settings.admin_ids:
+            assert bot.send_message.await_count == len(app_settings.admin_ids)
+
+        # Run 2: Same stock -> no changes, NO duplicate notifications
+        bot.send_message.reset_mock()
+        res2 = await lp_svc.sync_products_stock(
+            product_ids=[prod_nw.id, prod_fw.id],
+            service_name_hints=hints,
+            bot=bot,
+            settings=app_settings,
+        )
+        assert res2["action"] == "unchanged"
+        assert bot.send_message.await_count == 0
+    finally:
+        async with db_session_factory() as s:
+            await s.execute(delete(Product).where(Product.id.in_([prod_nw.id, prod_fw.id])))
+            await s.execute(delete(Category).where(Category.id == cat.id))
+            await s.commit()

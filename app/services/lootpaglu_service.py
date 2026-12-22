@@ -19,7 +19,7 @@ from app.core.constants import Currency, SettingKey
 from app.core.exceptions import ShopBotError, ValidationError
 from app.core.logging import get_logger
 from app.core.security import decrypt_secret, encrypt_secret, escape_html
-from app.database.models import AppSetting
+from app.database.models import AppSetting, Product
 from app.services.dtos import OrderDTO, ProductDetailDTO, ProductDTO, PurchaseRequestDTO, UserDTO
 
 logger = get_logger(__name__)
@@ -125,19 +125,56 @@ class LootPagluServiceDTO(BaseModel):
         return self.upi_price if currency == "inr" else self.crypto_price
 
 
-def format_chatgpt_2fa_delivery_guide_html(*, lang: str = "fa") -> str:
-    """Return the complete step-by-step ChatGPT Plus Pix (NW) login & 2fa.live guide in HTML."""
+def is_full_warranty_chatgpt_product(product: ProductDTO | ProductDetailDTO | Product | None) -> bool:
+    """Return True when a ChatGPT product represents a Full Warranty (FW) plan rather than No Warranty (NW)."""
+    if product is None:
+        return False
+    slug = (getattr(product, "slug", None) or "").strip().lower()
+    if any(tok in slug for tok in ("-fw", "_fw", "full-warranty", "full_warranty")):
+        return True
+    titles = getattr(product, "titles_json", None)
+    if isinstance(titles, dict):
+        combined = " ".join(str(v).lower() for v in titles.values() if v)
+        if any(tok in combined for tok in ("(fw)", "full warranty", "فول گارانتی", "فول وارانتی")):
+            if not any(tok in combined for tok in ("(nw)", "no warranty", "بدون گارانتی")):
+                return True
+    return False
+
+
+def format_chatgpt_2fa_delivery_guide_html(
+    *,
+    lang: str = "fa",
+    full_warranty: bool = False,
+    include_2fa: bool = True,
+) -> str:
+    """Return the step-by-step ChatGPT Plus login guide (NW or Full Warranty) in HTML."""
     if lang == "fa":
-        return (
+        step5 = (
+            "۵. در مرحله کد ۶ رقمی <b>2FA / Authenticator</b>:\n"
+            "   • وارد سایت https://2fa.live/ شوید، <b>کلید 2FA بالا</b> را در کادر وارد کرده و <b>Submit</b> را بزنید؛ کد ۶ رقمی (هر ۳۰ ثانیه تغییر می‌کند) نمایش داده می‌شود؛ آن را در ChatGPT وارد کنید.\n"
+            "   • پیشنهاد می‌شود کلید 2FA را در Google Authenticator / 2FAS / Bitwarden ذخیره کنید.\n\n"
+            if include_2fa
+            else "\n"
+        )
+        header = (
             "📌 <b>راهنمای مرحله‌به‌مرحله ورود به اکانت ChatGPT Plus:</b>\n"
             "۱. وارد سایت https://chatgpt.com/ (یا اپلیکیشن رسمی ChatGPT) شوید و روی <b>Log in</b> بزنید.\n"
             "۲. <b>ایمیل بالا را به‌صورت دستی</b> تایپ کرده و <b>Continue</b> را بزنید.\n"
             "   ⚠️ <b>اصلاً روی «Continue with Google» کلیک نکنید!</b> همیشه فقط با ایمیل و رمز عبور وارد شوید.\n"
             "۳. اگر OpenAI به‌جای رمز عبور پیشنهاد ارسال کد به ایمیل داد، روی <b>«Continue with password»</b> (یا Use password / Try another way) بزنید.\n"
             "۴. <b>رمز عبور بالا</b> را وارد کنید.\n"
-            "۵. در مرحله کد ۶ رقمی <b>2FA / Authenticator</b>:\n"
-            "   • وارد سایت https://2fa.live/ شوید، <b>کلید 2FA بالا</b> را در کادر وارد کرده و <b>Submit</b> را بزنید؛ کد ۶ رقمی (هر ۳۰ ثانیه تغییر می‌کند) نمایش داده می‌شود؛ آن را در ChatGPT وارد کنید.\n"
-            "   • پیشنهاد می‌شود کلید 2FA را در Google Authenticator / 2FAS / Bitwarden ذخیره کنید.\n\n"
+            f"{step5}"
+        )
+        if full_warranty:
+            return header + (
+                "⚠️ <b>قوانین و نکات مهم (ChatGPT Plus 1M — فول گارانتی):</b>\n"
+                "• 🛡️ <b>فول گارانتی ۱ ماهه (Full Warranty):</b> اکانت اختصاصی ۱ ماهه با گارانتی کامل در طول دوره اشتراک است؛ در صورت بروز مشکل از طریق پشتیبانی رسیدگی می‌شود.\n"
+                "• <b>تنظیمات امنیتی را تغییر ندهید:</b> ایمیل، رمز عبور یا 2FA را تغییر ندهید/غیرفعال نکنید تا گارانتی اکانت حفظ شود.\n"
+                "• <b>استفاده شخصی:</b> روی دستگاه خودتان استفاده کنید و اکانت را با دیگران به اشتراک نگذارید.\n"
+                "• 💻 <b>نکته Codex:</b> در صورت نیاز به تأیید پیامکی در بخش Codex، می‌توانید شماره خودتان را لینک کنید (از <b>نامبرلند</b> شماره مجازی ChatGPT بگیرید — کشور <b>شیلی</b> تست شده و اوکی است).\n"
+                "• 🚨 <b>بسیار مهم — بکاپ اطلاعات: حتماً همیشه از چت‌ها و فایل‌های مهم خود نسخه پشتیبان (Backup) داشته باشید!</b>"
+            )
+        return header + (
             "⚠️ <b>قوانین و نکات مهم (ChatGPT Plus Pix — NW):</b>\n"
             "• <b>بدون گارانتی (Strictly NW):</b> اکانت اختصاصی (Private / Non-SMS) بدون دسترسی به ایمیل اصلی است و پس از تحویل امکان تعویض یا عودت وجه ندارد.\n"
             "• <b>تنظیمات را تغییر ندهید:</b> به هیچ وجه ایمیل، رمز عبور یا 2FA را تغییر ندهید/غیرفعال نکنید (باعث قفل شدن اکانت یا درخواست تأیید ایمیل می‌شود).\n"
@@ -145,16 +182,33 @@ def format_chatgpt_2fa_delivery_guide_html(*, lang: str = "fa") -> str:
             "• 💻 <b>نکته Codex:</b> اکانت بدون شماره (Non-SMS) است؛ اگر Codex تأیید پیامکی خواست، می‌توانید شماره خودتان را لینک کنید (از <b>نامبرلند</b> شماره مجازی ChatGPT بگیرید — کشور <b>شیلی</b> تست شده و اوکی است).\n"
             "• 🚨 <b>بسیار مهم — بکاپ اطلاعات: حتماً همیشه از چت‌ها و فایل‌های مهم خود نسخه پشتیبان (Backup) داشته باشید!</b>"
         )
-    return (
+
+    step5_en = (
+        "5. When asked for the 6-digit <b>2FA / Authenticator</b> code:\n"
+        "   • Open https://2fa.live/, paste your <b>2FA Secret Key</b> above, click <b>Submit</b> &amp; enter the 6-digit code (changes every 30s).\n"
+        "   • Save the 2FA Secret Key in Google Authenticator / 2FAS / Bitwarden for future logins.\n\n"
+        if include_2fa
+        else "\n"
+    )
+    header_en = (
         "📌 <b>How to Log In (Step-by-Step — ChatGPT Plus):</b>\n"
         "1. Go to https://chatgpt.com/ (or official ChatGPT app) &amp; click <b>Log in</b>.\n"
         "2. Type your delivered <b>Email</b> manually &amp; click <b>Continue</b>.\n"
         "   ⚠️ <b>Do NOT click «Continue with Google»</b> — always use standard email + password login.\n"
         "3. If OpenAI offers an email one-time code instead of a password, click <b>«Continue with password»</b> (or Use password / Try another way).\n"
         "4. Enter your delivered <b>Password</b>.\n"
-        "5. When asked for the 6-digit <b>2FA / Authenticator</b> code:\n"
-        "   • Open https://2fa.live/, paste your <b>2FA Secret Key</b> above, click <b>Submit</b> &amp; enter the 6-digit code (changes every 30s).\n"
-        "   • Save the 2FA Secret Key in Google Authenticator / 2FAS / Bitwarden for future logins.\n\n"
+        f"{step5_en}"
+    )
+    if full_warranty:
+        return header_en + (
+            "⚠️ <b>Important Rules &amp; Full Warranty (1M) Policy:</b>\n"
+            "• 🛡️ <b>1-Month Full Warranty (FW):</b> 100% private 1-month account covered by full warranty for the subscription period; contact support if any issue occurs.\n"
+            "• <b>Do NOT Change Security Settings:</b> Do not change email, password, or disable 2FA so your warranty remains valid.\n"
+            "• <b>Personal Use Only:</b> Use on your own device and do not share the account.\n"
+            "• 💻 <b>Codex Note:</b> If Codex ever asks for SMS verification, simply link your own phone number.\n"
+            "• 🚨 <b>IMPORTANT — BACK UP YOUR DATA: Always keep an external backup of all important chats and files!</b>"
+        )
+    return header_en + (
         "⚠️ <b>Important Rules &amp; No Warranty (NW) Policy:</b>\n"
         "• <b>Strictly NO WARRANTY (NW):</b> 100% Private (Non-SMS), original webmail not included; no replacement or refund after delivery.\n"
         "• <b>Do NOT Change Settings:</b> Never change email, password, or disable 2FA (can lock the account or trigger email verification).\n"
@@ -1014,3 +1068,152 @@ class LootPagluIntegrationService:
             new_balance=purchase_res.new_balance,
             upstream_order=lp_order,
         )
+
+    @staticmethod
+    def _normalize_service_name(name: str) -> str:
+        return " ".join((name or "").strip().lower().split())
+
+    async def sync_products_stock(
+        self,
+        *,
+        product_ids: list[int] | None = None,
+        service_name_hints: dict[int, str] | None = None,
+        dry_run: bool = False,
+        notify: bool = True,
+        bot: Any | None = None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        """Sync LootPaglu-linked products' manual_stock_count with live GET /api/v1/products.
+
+        - Uses a single upstream GET /api/v1/products request per run.
+        - Auto-heals shifted LootPaglu ``service_id`` values when ``service_name_hints`` is supplied
+          (e.g. ``{272: "ChatGPT Plus Pix (NW)", 273: "ChatGPT Plus 1M (FW)"}``).
+        - Never overrides ``is_active`` (respects manual admin toggles).
+        - Sends a concise admin Telegram alert ONLY on 0 <-> >0 stock transitions or auto-relinks.
+        """
+        if self._session_factory is None:
+            raise ValidationError("Session factory is required for LootPaglu stock sync.")
+
+        _base_url, _api_key, default_currency, chatgpt_service_id = await self.resolve_config()
+        client = await self.get_client()
+        if not client.api_key:
+            return {"action": "not_configured", "upstream_services": 0, "synced": []}
+
+        services = await client.list_products()
+        by_id = {s.service_id: s for s in services}
+        by_norm_name = {self._normalize_service_name(s.name): s for s in services}
+
+        hints = service_name_hints or {}
+        synced_rows: list[dict[str, Any]] = []
+        alert_lines: list[str] = []
+        dirty = False
+
+        async with self._session_factory() as session:
+            stmt = select(Product).order_by(Product.id.asc())
+            if product_ids:
+                stmt = stmt.where(Product.id.in_(product_ids))
+            db_products = list((await session.execute(stmt)).scalars().all())
+
+            for prod in db_products:
+                spec = detect_lootpaglu_product_spec(prod)  # type: ignore[arg-type]
+                if spec is None:
+                    continue
+
+                configured_sid = (
+                    spec.service_id or (chatgpt_service_id if spec.setting_slot == "chatgpt" else "")
+                ).strip()
+                matched = by_id.get(configured_sid) if configured_sid else None
+                relinked_from: str | None = None
+                relinked_to: str | None = None
+
+                hint_name = (hints.get(prod.id) or "").strip()
+                if hint_name:
+                    norm_hint = self._normalize_service_name(hint_name)
+                    if matched is None or self._normalize_service_name(matched.name) != norm_hint:
+                        hint_match = by_norm_name.get(norm_hint)
+                        if hint_match is not None:
+                            if configured_sid != hint_match.service_id:
+                                relinked_from = configured_sid
+                                relinked_to = hint_match.service_id
+                                if not dry_run:
+                                    if spec.setting_slot == "chatgpt":
+                                        setting_row = await session.get(
+                                            AppSetting, SettingKey.LOOTPAGLU_CHATGPT_SERVICE_ID.value
+                                        )
+                                        if setting_row is None:
+                                            session.add(
+                                                AppSetting(
+                                                    key=SettingKey.LOOTPAGLU_CHATGPT_SERVICE_ID.value,
+                                                    value=hint_match.service_id,
+                                                )
+                                            )
+                                        else:
+                                            setting_row.value = hint_match.service_id
+                                        chatgpt_service_id = hint_match.service_id
+                                    else:
+                                        suffix = f":{spec.currency_override}" if spec.currency_override else ""
+                                        prod.manual_prompt_key = f"lootpaglu_api:{hint_match.service_id}{suffix}"
+                                    dirty = True
+                            matched = hint_match
+
+                old_stock = int(prod.manual_stock_count)
+                new_stock = max(0, int(matched.available_stock)) if matched is not None else 0
+                changed = old_stock != new_stock
+
+                if changed and not dry_run:
+                    prod.manual_stock_count = new_stock
+                    dirty = True
+
+                effective_sid = matched.service_id if matched is not None else configured_sid
+                eff_currency = spec.currency_override or default_currency
+                unit_price = matched.resolve_unit_price(1, eff_currency) if matched is not None else None
+
+                row_info: dict[str, Any] = {
+                    "product_id": prod.id,
+                    "slug": prod.slug,
+                    "is_active": bool(prod.is_active),
+                    "service_id": effective_sid,
+                    "service_name": matched.name if matched is not None else None,
+                    "old_stock": old_stock,
+                    "new_stock": new_stock,
+                    "changed": changed,
+                    "upstream_price": str(unit_price) if unit_price is not None else None,
+                    "relinked_from": relinked_from,
+                    "relinked_to": relinked_to,
+                }
+                synced_rows.append(row_info)
+
+                if relinked_to:
+                    alert_lines.append(
+                        f"🔁 <b>#{prod.id}</b> ({escape_html(matched.name if matched else prod.slug)}): "
+                        f"شناسه سرویس از <code>{escape_html(relinked_from or '-')}</code> به "
+                        f"<code>{escape_html(relinked_to)}</code> به‌روز شد."
+                    )
+                if old_stock == 0 and new_stock > 0:
+                    price_tag = f" | قیمت API: <b>${unit_price}</b>" if unit_price is not None and eff_currency == "crypto" else ""
+                    active_tag = "" if prod.is_active else " (⚠️ محصول غیرفعال است)"
+                    alert_lines.append(
+                        f"🟢 <b>موجود شد — #{prod.id}</b> ({escape_html(matched.name if matched else prod.slug)}): "
+                        f"موجودی <b>0 ← {new_stock}</b>{price_tag}{active_tag}"
+                    )
+                elif old_stock > 0 and new_stock == 0:
+                    alert_lines.append(
+                        f"🔴 <b>ناموجود شد — #{prod.id}</b> ({escape_html(matched.name if matched else prod.slug)}): "
+                        f"موجودی <b>{old_stock} ← 0</b>"
+                    )
+
+            if dirty and not dry_run:
+                await session.commit()
+
+        if alert_lines and not dry_run and notify and bot is not None:
+            await self._notify_admins(
+                bot,
+                settings,
+                "🔄 <b>به‌روزرسانی موجودی LootPaglu API</b>\n\n" + "\n".join(alert_lines),
+            )
+
+        return {
+            "action": "dry_run" if dry_run else ("updated" if dirty else "unchanged"),
+            "upstream_services": len(services),
+            "synced": synced_rows,
+        }
