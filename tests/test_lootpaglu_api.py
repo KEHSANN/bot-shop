@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -626,6 +627,8 @@ def test_full_warranty_detection_and_delivery_guide() -> None:
         descriptions_json={},
         rules_json={},
         manual_prompts_json={},
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
     )
     nw_prod = fw_prod.model_copy(
         update={
