@@ -641,12 +641,14 @@ def test_full_warranty_detection_and_delivery_guide() -> None:
     assert is_full_warranty_chatgpt_product(nw_prod) is False
 
     guide_fa_fw = format_chatgpt_2fa_delivery_guide_html(lang="fa", full_warranty=True, include_2fa=True)
-    assert "فول گارانتی ۱ ماهه" in guide_fa_fw
+    assert "فول گارانتی ۳۰ روزه" in guide_fa_fw
+    assert "9Router" in guide_fa_fw
     assert "بدون گارانتی" not in guide_fa_fw
     assert "https://2fa.live/" in guide_fa_fw
 
     guide_en_fw_no2fa = format_chatgpt_2fa_delivery_guide_html(lang="en", full_warranty=True, include_2fa=False)
-    assert "1-Month Full Warranty (FW)" in guide_en_fw_no2fa
+    assert "30-Day Full Warranty (FW)" in guide_en_fw_no2fa
+    assert "9Router" in guide_en_fw_no2fa
     assert "NO WARRANTY" not in guide_en_fw_no2fa
     assert "2fa.live" not in guide_en_fw_no2fa
 

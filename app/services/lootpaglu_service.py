@@ -167,11 +167,11 @@ def format_chatgpt_2fa_delivery_guide_html(
         )
         if full_warranty:
             return header + (
-                "⚠️ <b>قوانین و نکات مهم (ChatGPT Plus 1M — فول گارانتی):</b>\n"
-                "• 🛡️ <b>فول گارانتی ۱ ماهه (Full Warranty):</b> اکانت اختصاصی ۱ ماهه با گارانتی کامل در طول دوره اشتراک است؛ در صورت بروز مشکل از طریق پشتیبانی رسیدگی می‌شود.\n"
-                "• <b>تنظیمات امنیتی را تغییر ندهید:</b> ایمیل، رمز عبور یا 2FA را تغییر ندهید/غیرفعال نکنید تا گارانتی اکانت حفظ شود.\n"
-                "• <b>استفاده شخصی:</b> روی دستگاه خودتان استفاده کنید و اکانت را با دیگران به اشتراک نگذارید.\n"
-                "• 💻 <b>نکته Codex:</b> در صورت نیاز به تأیید پیامکی در بخش Codex، می‌توانید شماره خودتان را لینک کنید (از <b>نامبرلند</b> شماره مجازی ChatGPT بگیرید — کشور <b>شیلی</b> تست شده و اوکی است).\n"
+                "⚠️ <b>قوانین و شرایط گارانتی (ChatGPT Plus 1M — GPay FW):</b>\n"
+                "• 🛡️ <b>فول گارانتی ۳۰ روزه (Full Warranty):</b> پرداخت رسمی با Google Pay (GPay) — شامل پوشش <b>از کار افتادن اکانت (Dead)</b> یا <b>پریدن اشتراک (Package Drop)</b> با تعویض یا رفع مشکل.\n"
+                "• 🚫 <b>استفاده از 9Router اکیداً ممنوع:</b> استفاده از 9Router بلافاصله گارانتی را باطل می‌کند.\n"
+                "• 🔄 <b>تغییر 2FA مجاز است (با احتیاط):</b> تغییر دادن 2FA مجاز است، اما اگر به‌دلیل تغییر اشتباه، اکانت قفل (Lockout) شود شامل گارانتی نخواهد بود.\n"
+                "• 💻 <b>استفاده از Codex:</b> دسترسی آزاد به Codex — در صورت نیاز به تأیید پیامکی، شماره خودتان را لینک کنید (از <b>نامبرلند</b> شماره مجازی ChatGPT بگیرید — کشور <b>شیلی</b> تست شده و اوکی است).\n"
                 "• 🚨 <b>بسیار مهم — بکاپ اطلاعات: حتماً همیشه از چت‌ها و فایل‌های مهم خود نسخه پشتیبان (Backup) داشته باشید!</b>"
             )
         return header + (
@@ -201,11 +201,11 @@ def format_chatgpt_2fa_delivery_guide_html(
     )
     if full_warranty:
         return header_en + (
-            "⚠️ <b>Important Rules &amp; Full Warranty (1M) Policy:</b>\n"
-            "• 🛡️ <b>1-Month Full Warranty (FW):</b> 100% private 1-month account covered by full warranty for the subscription period; contact support if any issue occurs.\n"
-            "• <b>Do NOT Change Security Settings:</b> Do not change email, password, or disable 2FA so your warranty remains valid.\n"
-            "• <b>Personal Use Only:</b> Use on your own device and do not share the account.\n"
-            "• 💻 <b>Codex Note:</b> If Codex ever asks for SMS verification, simply link your own phone number.\n"
+            "⚠️ <b>Important Guidelines &amp; Full Warranty (30 Days — GPay FW):</b>\n"
+            "• 🛡️ <b>30-Day Full Warranty (FW):</b> Paid via Official Google Pay (GPay) — covers <b>DEAD accounts</b> or <b>PACKAGE DROPS</b> with replacement or fix.\n"
+            "• 🚫 <b>9Router Strictly Prohibited:</b> Using 9Router voids warranty instantly.\n"
+            "• 🔄 <b>2FA Changes Permitted:</b> You may change 2FA carefully, but user-induced lockout is not covered under warranty.\n"
+            "• 💻 <b>Codex Access:</b> Freely use Codex (phone verification by customer if requested).\n"
             "• 🚨 <b>IMPORTANT — BACK UP YOUR DATA: Always keep an external backup of all important chats and files!</b>"
         )
     return header_en + (
