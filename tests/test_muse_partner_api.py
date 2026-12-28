@@ -557,6 +557,61 @@ def test_inbox_credential_parser_ssrf_guard_and_otp_extraction() -> None:
     )
     assert extract_verification_code_from_body(spaced_spanned_html, content_type="text/html")[0] == "739104"
 
+    # musecdk.help SPA HTML shell (<div class="otp" id="otp">—</div>) must NOT leak Chinese boilerplate
+    musecdk_shell_html = (
+        '<html><body><h1>邮箱验证码接收</h1><div id="email">加载中…</div>'
+        '<div class="otp" id="otp">—</div><script>fetch("/api/mail/"+code)</script></body></html>'
+    )
+    assert extract_verification_code_from_body(musecdk_shell_html, content_type="text/html") == (None, "")
+
+    # musecdk.help /api/mail/<token> JSON: ignores old email-change confirmation and returns fresh login OTP
+    only_setup_json = json.dumps(
+        {
+            "ok": True,
+            "email": "leoqgw2236@riskearn.com",
+            "messages": [
+                {
+                    "from": "notification@email.meta.com",
+                    "subject": "Meta-tilin sähköpostiosoitteen vaihdon vahvistuskoodisi",
+                    "received_at": "2026-12-28 03:13:15",
+                    "otp_code": "876665",
+                    "text": "Vahvista uusi sähköpostiosoitteesi. Vahvistuskoodi 876665",
+                }
+            ],
+        }
+    )
+    assert extract_verification_code_from_body(only_setup_json, content_type="application/json") == (None, "")
+
+    empty_msgs_json = json.dumps({"ok": True, "email": "leoqgw2236@riskearn.com", "messages": []})
+    assert extract_verification_code_from_body(empty_msgs_json, content_type="application/json") == (None, "")
+
+    with_login_json = json.dumps(
+        {
+            "ok": True,
+            "email": "leoqgw2236@riskearn.com",
+            "messages": [
+                {
+                    "from": "notification@email.meta.com",
+                    "subject": "Kirjaudu sisään antamalla koodi 898610",
+                    "received_at": "2026-12-28 20:38:55",
+                    "otp_code": "898610",
+                    "text": "Sisäänkirjautumiskoodi 898610",
+                },
+                {
+                    "from": "notification@email.meta.com",
+                    "subject": "Meta-tilin sähköpostiosoitteen vaihdon vahvistuskoodisi",
+                    "received_at": "2026-12-28 03:13:15",
+                    "otp_code": "876665",
+                    "text": "Vahvista uusi sähköpostiosoitteesi. Vahvistuskoodi 876665",
+                },
+            ],
+        }
+    )
+    login_code, login_preview = extract_verification_code_from_body(with_login_json, content_type="application/json")
+    assert login_code == "898610"
+    assert "898610" in login_preview
+    assert "2026-12-28 20:38:55" in login_preview
+
     # Button payload size <= 64 bytes and auto-watch-only button (no manual code_ button)
     rows = build_inbox_code_rows(123456, [p2.raw], lang_code="fa")
     assert len(rows) == 2
@@ -1014,3 +1069,81 @@ async def test_muse_auto_restock_local_warehouse_cycle(
             if user_id is not None:
                 await s.execute(delete(User).where(User.id == user_id))
             await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_fetch_inbox_verification_code_musecdk_and_spa_mirror() -> None:
+    requested_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_paths.append(f"{request.url.host}{request.url.path}")
+        if request.url.host == "musecdk.help" and request.url.path == "/api/mail/TokenOne":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "email": "leoqgw2236@riskearn.com",
+                    "messages": [
+                        {
+                            "from": "notification@email.meta.com",
+                            "subject": "Kirjaudu sisään antamalla koodi 898610",
+                            "received_at": "2026-12-28 20:38:55",
+                            "otp_code": "898610",
+                            "text": "Sisäänkirjautumiskoodi 898610",
+                        },
+                        {
+                            "from": "notification@email.meta.com",
+                            "subject": "Meta-tilin sähköpostiosoitteen vaihdon vahvistuskoodisi",
+                            "received_at": "2026-12-28 03:13:15",
+                            "otp_code": "876665",
+                            "text": "Vahvista uusi sähköpostiosoitteesi. Vahvistuskoodi 876665",
+                        },
+                    ],
+                },
+            )
+        if request.url.host == "mirror-inbox.example" and request.url.path == "/mail/TokenTwo":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                text='<html><body><div class="otp" id="otp">—</div><script>fetch(\'/api/mail/\'+code)</script></body></html>',
+            )
+        if request.url.host == "mirror-inbox.example" and request.url.path == "/api/mail/TokenTwo":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "email": "user@riskearn.com",
+                    "messages": [
+                        {
+                            "from": "notification@email.meta.com",
+                            "subject": "Use code 445566 to log in",
+                            "received_at": "2026-12-28 21:00:00",
+                            "otp_code": "445566",
+                            "text": "Login code 445566",
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404, text="not found")
+
+    transport = httpx.MockTransport(handler)
+    res1 = await fetch_inbox_verification_code(
+        "https://musecdk.help/mail/TokenOne",
+        email="leoqgw2236@riskearn.com",
+        attempts=1,
+        transport=transport,
+    )
+    assert res1.found is True
+    assert res1.code == "898610"
+    assert "musecdk.help/api/mail/TokenOne" in requested_paths
+
+    res2 = await fetch_inbox_verification_code(
+        "https://mirror-inbox.example/mail/TokenTwo",
+        email="user@riskearn.com",
+        attempts=1,
+        transport=transport,
+    )
+    assert res2.found is True
+    assert res2.code == "445566"
+    assert "mirror-inbox.example/mail/TokenTwo" in requested_paths
+    assert "mirror-inbox.example/api/mail/TokenTwo" in requested_paths

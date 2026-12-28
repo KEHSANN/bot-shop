@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from pydantic import BaseModel
@@ -43,8 +43,24 @@ _GENERIC_OTP_RE = re.compile(r"(?<!\d)(\d{4,8})(?!\d)")
 _DIRECT_SHORT_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,8}$")
 _TOTP_SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}=*$")
 _HTML_CODE_ELEMENT_RE = re.compile(
-    r"<(div|span|p|strong|code)\b[^>]*\bid\s*=\s*['\"]code['\"][^>]*>(.*?)</\1>",
+    r"<(div|span|p|strong|code)\b[^>]*\bid\s*=\s*['\"](?:code|otp)['\"][^>]*>(.*?)</\1>",
     re.IGNORECASE | re.DOTALL,
+)
+_SPA_API_MAIL_RE = re.compile(r"fetch\(\s*['\"]/api/mail/['\"]", re.IGNORECASE)
+_EMAIL_CHANGE_NOISE_RE = re.compile(
+    r"(?:"
+    r"email\s+change|add\s+this\s+email|confirm\s+your\s+new\s+email"
+    r"|cambio\s+de\s+direcci[oó]n|a[nñ]adir\s+esta\s+direcci[oó]n|nueva\s+direcci[oó]n"
+    r"|schimbarea\s+adresei|noua\s+adres[aă]"
+    r"|s[aä]hk[oö]postiosoitteen\s+vaihdon|uusi\s+s[aä]hk[oö]postiosoite|lis[aä]t[aä]\s+t[aä]m[aä]\s+s[aä]hk[oö]postiosoite"
+    r"|changement\s+d['’]?adresse|nouvelle\s+adresse"
+    r"|e-?mail-?adresse\s+[aä]ndern|neue\s+e-?mail-?adresse"
+    r"|altera[cç][aã]o\s+de\s+e-?mail|novo\s+endere[cç]o"
+    r"|modificare\s+l['’]?indirizzo|nuovo\s+indirizzo"
+    r"|wijzigen\s+van\s+je\s+e-?mail|zmiana\s+adresu\s+e-?mail"
+    r"|e-?posta\s+de[gğ]i[sş]ikli[gğ]i|изменени[ею]\s+адреса|تغيير\s+البريد|更改邮箱"
+    r")",
+    re.IGNORECASE,
 )
 
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
@@ -187,9 +203,62 @@ def has_2fa_secret_credentials(delivered_payloads: list[str] | tuple[str, ...]) 
     )
 
 
+def _extract_code_from_messages_list(messages: list[Any]) -> tuple[str | None, str]:
+    """Extract the newest login OTP from a structured mailbox ``messages`` list (e.g. musecdk.help).
+
+    Skips supplier's old Meta email-change setup confirmation emails (e.g. "email change" /
+    "sähköpostiosoitteen vaihdon") so buyers never receive a stale setup code before requesting login.
+    """
+    candidates: list[tuple[bool, str, str]] = []
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        subject = str(item.get("subject") or "").strip()
+        text = str(item.get("text") or item.get("body") or item.get("content") or "").strip()
+        received_at = str(item.get("received_at") or item.get("date") or "").strip()
+
+        raw_otp = item.get("otp_code") or item.get("code") or item.get("otp")
+        code: str | None = None
+        if raw_otp is not None and str(raw_otp).strip():
+            s = str(raw_otp).strip()
+            if _DIRECT_SHORT_CODE_RE.fullmatch(s) and any(ch.isdigit() for ch in s):
+                code = s
+        if not code and subject:
+            c_sub, _ = extract_verification_code_from_body(subject, content_type="text/plain")
+            if c_sub:
+                code = c_sub
+        if not code and text:
+            c_txt, _ = extract_verification_code_from_body(text, content_type="text/plain")
+            if c_txt:
+                code = c_txt
+        if not code:
+            continue
+
+        code_in_subject = bool(subject and code in subject)
+        is_email_change_noise = bool(
+            _EMAIL_CHANGE_NOISE_RE.search(subject) or _EMAIL_CHANGE_NOISE_RE.search(text[:350])
+        )
+        if is_email_change_noise and not code_in_subject:
+            continue
+
+        preview = f"{subject} ({received_at})" if (subject and received_at) else (subject or code)
+        candidates.append((code_in_subject, code, preview[:300]))
+
+    # Prefer messages whose subject directly carries the login OTP (standard Meta login email across all locales)
+    for in_subj, code, preview in candidates:
+        if in_subj:
+            return code, preview
+    if candidates:
+        _, code, preview = candidates[0]
+        return code, preview
+    return None, ""
+
+
 def _extract_code_from_json_obj(obj: Any) -> tuple[str | None, str]:
     if isinstance(obj, dict):
-        for key in ("code", "otp", "verification_code", "verify_code", "pin", "token"):
+        if isinstance(obj.get("messages"), list):
+            return _extract_code_from_messages_list(obj["messages"])
+        for key in ("otp_code", "code", "otp", "verification_code", "verify_code", "pin", "token"):
             val = obj.get(key)
             if val is not None and str(val).strip():
                 s = str(val).strip()
@@ -211,6 +280,35 @@ def _extract_code_from_json_obj(obj: Any) -> tuple[str | None, str]:
     return None, ""
 
 
+def _resolve_musecdk_api_url(inbox_url: str) -> str | None:
+    """Convert ``https://musecdk.help/mail/<token>`` directly to ``/api/mail/<token>``."""
+    try:
+        parsed = urlparse(inbox_url.strip())
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in {"musecdk.help", "www.musecdk.help"}:
+        return None
+    segs = [s for s in parsed.path.split("/") if s]
+    if len(segs) >= 2 and segs[0].lower() == "mail" and segs[-1]:
+        return f"{parsed.scheme}://{parsed.netloc}/api/mail/{quote(segs[-1], safe='')}"
+    return None
+
+
+def _derive_spa_mail_api_url(page_url: str, html_body: str) -> str | None:
+    """If an HTML inbox page uses ``fetch('/api/mail/' + code)``, derive its same-origin JSON API URL."""
+    if not _SPA_API_MAIL_RE.search(html_body):
+        return None
+    try:
+        parsed = urlparse(page_url.strip())
+    except ValueError:
+        return None
+    segs = [s for s in parsed.path.split("/") if s]
+    if not segs:
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}/api/mail/{quote(segs[-1], safe='')}"
+
+
 def extract_verification_code_from_body(
     body: str,
     *,
@@ -230,6 +328,9 @@ def extract_verification_code_from_body(
             code, preview = _extract_code_from_json_obj(parsed)
             if code or preview:
                 return code, preview[:300]
+            # Structured mailbox API responses (e.g. {"ok": true, "messages": []}) must NOT leak raw JSON as preview
+            if isinstance(parsed, dict) and ("messages" in parsed or parsed.get("ok") is False):
+                return None, ""
         except Exception:
             pass
 
@@ -307,9 +408,13 @@ async def fetch_inbox_verification_code(
             error="invalid_url",
         )
 
+    target_url = _resolve_musecdk_api_url(inbox_url) or inbox_url
+    if not is_safe_public_inbox_url(target_url):
+        target_url = inbox_url
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "text/plain, application/json, text/html;q=0.9, */*;q=0.8",
+        "Accept": "application/json, text/plain, text/html;q=0.9, */*;q=0.8",
         "Cache-Control": "no-cache",
     }
     last_status = 0
@@ -322,9 +427,9 @@ async def fetch_inbox_verification_code(
     ) as client:
         for idx in range(safe_attempts):
             try:
-                resp = await client.get(inbox_url, headers=headers)
+                resp = await client.get(target_url, headers=headers)
             except httpx.HTTPError as exc:
-                logger.debug("Muse inbox fetch error for %s: %s", inbox_url, exc)
+                logger.debug("Muse inbox fetch error for %s: %s", target_url, exc)
                 if idx + 1 < safe_attempts:
                     await asyncio.sleep(retry_delay)
                     continue
@@ -341,6 +446,20 @@ async def fetch_inbox_verification_code(
             last_status = resp.status_code
             ct = resp.headers.get("content-type", "")
             body = (resp.text or "").strip()
+
+            # Follow SPA mail widgets (e.g. mirror domains using fetch('/api/mail/' + code))
+            if 200 <= resp.status_code < 300 and body and ("html" in ct.lower() or "<script" in body.lower()):
+                derived_api = _derive_spa_mail_api_url(str(resp.url), body)
+                if derived_api and derived_api != target_url and is_safe_public_inbox_url(derived_api):
+                    try:
+                        api_resp = await client.get(derived_api, headers=headers)
+                        last_status = api_resp.status_code
+                        ct = api_resp.headers.get("content-type", "")
+                        body = (api_resp.text or "").strip()
+                        resp = api_resp
+                    except httpx.HTTPError as exc:
+                        logger.debug("Muse SPA inbox API fetch error for %s: %s", derived_api, exc)
+                        body = ""
 
             if 200 <= resp.status_code < 300 and body:
                 code, preview = extract_verification_code_from_body(body, content_type=ct)
@@ -405,9 +524,9 @@ class MuseRedeemResultDTO(BaseModel):
     product_id: int = 0
     product_name: str = ""
     tokens: str = ""
-    credential: str = ""
-    credential_kind: str = "link"
-    credential_note: str = ""
+    credential: str | None = ""
+    credential_kind: str | None = "link"
+    credential_note: str | None = ""
     remaining_chances: int | None = None
     status: str = "done"
     deduped: bool = False
