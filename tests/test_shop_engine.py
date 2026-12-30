@@ -1193,6 +1193,10 @@ def test_shop_keyboards_and_callback_payload_sizes(
     detail_fa = build_product_detail_kb(prod, lang_code="fa", selected_qty=5)
 
     assert "🟢 Gemini Pro - Stock: 7" in prod_kb.inline_keyboard[0][0].text
+    assert "| $18.5" in prod_kb.inline_keyboard[0][0].text
+
+    prod_kb_fa = build_products_kb([prod], category_id=1, lang_code="fa")
+    assert "| 18.5 دلار" in prod_kb_fa.inline_keyboard[0][0].text
 
     en_callbacks = [b.callback_data for row in detail_en.inline_keyboard for b in row if b.callback_data]
     fa_callbacks = [b.callback_data for row in detail_fa.inline_keyboard for b in row if b.callback_data]

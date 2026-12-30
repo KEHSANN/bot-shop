@@ -16,6 +16,7 @@ from app.bot.keyboards.common_kb import (
     ProdCB,
     QtyCB,
     build_back_button,
+    format_compact_usd_price,
 )
 from app.services.dtos import CategoryDTO, OrderDTO, ProductDTO, ProductDetailDTO
 
@@ -137,6 +138,9 @@ def build_products_kb(
             stock_val = str(prod.available_stock)
         stock_part = stock_template.format(count=stock_val)
         btn_text = f"{display_title} - {stock_part}"
+        if prod.price_usd is not None and prod.price_usd > 0:
+            price_tag = format_compact_usd_price(prod.price_usd, lang_code=lang_code)
+            btn_text = f"{btn_text} | {price_tag}"
         rows.append(
             [
                 InlineKeyboardButton(

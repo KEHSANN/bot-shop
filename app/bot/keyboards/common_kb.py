@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from typing import Any
 
 from aiogram.filters.callback_data import CallbackData
@@ -196,6 +197,17 @@ def build_language_kb(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def format_compact_usd_price(amount: Decimal, *, lang_code: str = DEFAULT_LANGUAGE) -> str:
+    """Format a compact USD price badge for inline product buttons (e.g. ``$8`` or ``8 دلار``)."""
+    val = Decimal(amount).quantize(Decimal("0.00000001"))
+    text = format(val.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    if _normalize_lang(lang_code) == "fa":
+        return f"{text} دلار"
+    return f"${text}"
+
+
 def build_main_menu_kb(
     *,
     lang_code: str = DEFAULT_LANGUAGE,
@@ -221,6 +233,9 @@ def build_main_menu_kb(
             )
             badge = (prod.color_emoji or "").strip()
             btn_text = title if (not badge or title.startswith(badge)) else f"{badge} {title}"
+            if prod.price_usd is not None and prod.price_usd > 0:
+                price_tag = format_compact_usd_price(prod.price_usd, lang_code=lang)
+                btn_text = f"{btn_text} | {price_tag}"
             keyboard_rows.append(
                 [
                     InlineKeyboardButton(
@@ -292,4 +307,5 @@ __all__ = [
     "build_cancel_kb",
     "build_language_kb",
     "build_main_menu_kb",
+    "format_compact_usd_price",
 ]

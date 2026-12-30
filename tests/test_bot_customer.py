@@ -331,8 +331,11 @@ def test_main_menu_and_language_keyboards_strict_layout() -> None:
     ]
     kb = build_main_menu_kb(lang_code="en", pinned_products=pinned, pinned_limit=4)
     assert len(kb.inline_keyboard) == 4
-    assert kb.inline_keyboard[0][0].text == "🟢 🚀 GEMINI PRO"
+    assert kb.inline_keyboard[0][0].text == "🟢 🚀 GEMINI PRO | $9.99"
     assert kb.inline_keyboard[0][0].callback_data == ProdCB(id=10, action="view").pack()
+
+    kb_fa = build_main_menu_kb(lang_code="fa", pinned_products=pinned, pinned_limit=4)
+    assert kb_fa.inline_keyboard[0][0].text == "🟢 🚀 جمینای پرو | 9.99 دلار"
 
     core_buttons = [btn for row in kb.inline_keyboard[1:] for btn in row]
     assert len(core_buttons) == 5
