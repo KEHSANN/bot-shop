@@ -732,12 +732,12 @@ def format_delivered_accounts_html(
             lines.append(f"🔑 <b>{'رمز عبور' if is_fa else 'Password'}:</b>\n<code>{escape_html(item.password)}</code>")
         if item.totp_secret:
             lines.append(
-                f"🔐 <b>{'کلید 2FA (Secret Key)' if is_fa else '2FA Secret Key'}:</b>\n"
+                f"🔐 <b>{'کلید 2FA (کد ۳۲ رقمی)' if is_fa else '2FA Secret Key'}:</b>\n"
                 f"<code>{escape_html(item.totp_secret)}</code>"
             )
             twofa_site = "https://2fa.cn/" if item.inbox_url else "https://2fa.live/"
             lines.append(
-                f"🌐 <b>{'سایت دریافت کد 2FA' if is_fa else '2FA Code Generator'}:</b>\n{twofa_site}"
+                f"🌐 <b>{'سایت دریافت کد ۲ مرحله‌ای' if is_fa else '2FA Code Generator'}:</b>\n{twofa_site}"
             )
         if item.pin:
             lines.append(f"🔢 <b>{'پین / کد اینباکس' if is_fa else 'Inbox PIN'}:</b>\n<code>{escape_html(item.pin)}</code>")
