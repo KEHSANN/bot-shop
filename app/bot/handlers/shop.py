@@ -642,19 +642,47 @@ def _resolve_lootpaglu_service(
     return LootPagluIntegrationService(session_factory=session_factory, settings=settings)
 
 
-def _build_chatgpt_2fa_rows(lang: str) -> list[list[InlineKeyboardButton]]:
-    return [
+def _extract_2fa_email_access_url(delivered_items: list[str] | tuple[str, ...]) -> str | None:
+    """Return the first webmail/OTP access URL paired with a 2FA-secret credential, if any."""
+    for raw in delivered_items:
+        if not (raw or "").strip():
+            continue
+        parsed = parse_delivered_account_credential(raw)
+        if parsed.totp_secret and parsed.inbox_url:
+            return parsed.inbox_url
+    return None
+
+
+def _build_chatgpt_2fa_rows(
+    lang: str,
+    *,
+    email_access_url: str | None = None,
+) -> list[list[InlineKeyboardButton]]:
+    twofa_url = "https://2fa.cn/" if email_access_url else "https://2fa.live/"
+    twofa_label = (
+        ("🔐 سایت کد 2FA (2fa.cn)" if lang == "fa" else "🔐 Open 2fa.cn")
+        if email_access_url
+        else ("🔐 سایت کد 2FA (2fa.live)" if lang == "fa" else "🔐 Open 2fa.live")
+    )
+    rows: list[list[InlineKeyboardButton]] = [
         [
-            InlineKeyboardButton(
-                text="🔐 سایت کد 2FA (2fa.live)" if lang == "fa" else "🔐 Open 2fa.live",
-                url="https://2fa.live/",
-            ),
+            InlineKeyboardButton(text=twofa_label, url=twofa_url),
             InlineKeyboardButton(
                 text="🌐 ورود به ChatGPT" if lang == "fa" else "🌐 Open ChatGPT",
                 url="https://chatgpt.com/",
             ),
         ]
     ]
+    if email_access_url:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="📬 سایت دسترسی به ایمیل" if lang == "fa" else "📬 Open Email Inbox",
+                    url=email_access_url,
+                )
+            ]
+        )
+    return rows
 
 
 def _format_muse_boost_queued_text(
@@ -1166,15 +1194,79 @@ async def cb_purchase_product(
         total_str = format_currency_amount(
             result.order.total_amount, result.order.currency, lang_code=lang
         )
-        items_escaped = escape_html("\n".join(result.delivered_items))
-        text = await i18n.get_text(
-            "shop.order_completed_auto",
-            lang,
-            order_number=escape_html(result.order.order_number),
-            total=escape_html(total_str),
-            items=items_escaped,
+        is_2fa_delivery = has_2fa_secret_credentials(result.delivered_items)
+        email_access_url = _extract_2fa_email_access_url(result.delivered_items)
+        is_fw_chatgpt = is_full_warranty_chatgpt_product(product)
+        code_rows = build_inbox_code_rows(
+            result.order.id,
+            result.delivered_items,
+            lang_code=lang,
         )
+        extra_rows = list(code_rows)
+        if is_2fa_delivery:
+            extra_rows.extend(_build_chatgpt_2fa_rows(lang, email_access_url=email_access_url))
+        if extra_rows:
+            post_kb = build_post_purchase_kb(
+                category_id=product.category_id,
+                order_history_text=order_history_text,
+                back_text=back_text,
+                main_menu_text=main_menu_text,
+                extra_rows=extra_rows,
+            )
+
+        pretty_accounts = (
+            format_delivered_accounts_html(result.delivered_items, lang=lang)
+            if (is_2fa_delivery or code_rows)
+            else None
+        )
+        if pretty_accounts:
+            if lang == "fa":
+                text = (
+                    f"✅ <b>خرید شما با موفقیت انجام شد!</b>\n\n"
+                    f"🧾 شماره سفارش: <code>{escape_html(result.order.order_number)}</code>\n"
+                    f"💰 مبلغ کل: <b>{escape_html(total_str)}</b>\n\n"
+                    f"{pretty_accounts}"
+                )
+            else:
+                text = (
+                    f"✅ <b>Purchase Successful!</b>\n\n"
+                    f"🧾 Order Number: <code>{escape_html(result.order.order_number)}</code>\n"
+                    f"💰 Total Paid: <b>{escape_html(total_str)}</b>\n\n"
+                    f"{pretty_accounts}"
+                )
+        else:
+            items_escaped = escape_html("\n".join(result.delivered_items))
+            text = await i18n.get_text(
+                "shop.order_completed_auto",
+                lang,
+                order_number=escape_html(result.order.order_number),
+                total=escape_html(total_str),
+                items=items_escaped,
+            )
+
+        follow_up_guide: str | None = None
+        if is_2fa_delivery:
+            guide_html = format_chatgpt_2fa_delivery_guide_html(
+                lang=lang,
+                full_warranty=is_fw_chatgpt or bool(email_access_url),
+                include_2fa=True,
+                email_access_url=email_access_url,
+            )
+            if len(text) + len(guide_html) + 2 <= 4000:
+                text = f"{text}\n\n{guide_html}"
+            else:
+                follow_up_guide = guide_html
+
         await _safe_edit_or_send(callback, text, reply_markup=post_kb)
+        if follow_up_guide and callback.message is not None:
+            try:
+                await callback.message.answer(
+                    follow_up_guide,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+            except Exception:
+                pass
         await callback.answer()
         return
 
@@ -1543,8 +1635,21 @@ async def cb_order_detail(
             )
     follow_up_guide: str | None = None
     if is_2fa_delivery:
-        extra_rows.extend(_build_chatgpt_2fa_rows(lang))
-        guide_html = format_chatgpt_2fa_delivery_guide_html(lang=lang)
+        email_access_url = _extract_2fa_email_access_url(delivered)
+        is_fw_order = bool(email_access_url)
+        try:
+            ord_prod = await shop_service.get_product_detail(order.product_id)
+            if is_full_warranty_chatgpt_product(ord_prod):
+                is_fw_order = True
+        except Exception:
+            pass
+        extra_rows.extend(_build_chatgpt_2fa_rows(lang, email_access_url=email_access_url))
+        guide_html = format_chatgpt_2fa_delivery_guide_html(
+            lang=lang,
+            full_warranty=is_fw_order,
+            include_2fa=True,
+            email_access_url=email_access_url,
+        )
         current_text = "\n".join(lines)
         if len(current_text) + len(guide_html) + 2 <= 4000:
             lines.append(f"\n{guide_html}")

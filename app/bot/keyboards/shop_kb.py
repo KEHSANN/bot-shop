@@ -295,7 +295,7 @@ def build_inbox_code_rows(
     matched: list[tuple[int, str | None, str]] = []
     for idx, payload in enumerate(delivered_payloads[:10]):
         parsed = parse_delivered_account_credential(payload)
-        if parsed.inbox_url:
+        if parsed.inbox_url and not parsed.totp_secret:
             matched.append((idx, parsed.email, parsed.inbox_url))
 
     if not matched:

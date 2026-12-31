@@ -146,9 +146,44 @@ def format_chatgpt_2fa_delivery_guide_html(
     lang: str = "fa",
     full_warranty: bool = False,
     include_2fa: bool = True,
+    email_access_url: str | None = None,
 ) -> str:
-    """Return the step-by-step ChatGPT Plus login guide (NW or Full Warranty) in HTML."""
+    """Return the step-by-step ChatGPT Plus login guide (NW, GPay FW, or 2FA + Webmail FW) in HTML."""
+    clean_mail_url = (email_access_url or "").strip()
+    is_nyxuex = "nyxuex.cyou" in clean_mail_url.lower()
+
     if lang == "fa":
+        if clean_mail_url:
+            mail_guide = (
+                "📬 <b>راهنمای دسترسی به ایمیل (سایت nyxuex.cyou):</b>\n"
+                "۱. اگر هنگام ورود یا بررسی ایمیل نیاز به کد ایمیلی داشتید، وارد سایت https://nyxuex.cyou/ شوید "
+                "(برای انگلیسی کردن سایت، بالا سمت راست روی <b>VI</b> بزنید تا <b>EN</b> شود).\n"
+                "۲. ایمیل بالا را در کادر اصلی <b>Mailbox credentials</b> پیست کنید "
+                "(برای ایمیل‌های iCloud نیازی به وارد کردن رمز ایمیل نیست — سیستم خودکار صندوق ایمیل را پیدا می‌کند).\n"
+                "۳. روی دکمه <b>Read OTP</b> (یا <b>Đọc OTP</b>) کلیک کنید تا ایمیل‌ها و کد تأیید نمایش داده و خودکار کپی شوند.\n\n"
+                if is_nyxuex
+                else (
+                    f"📬 <b>دسترسی به ایمیل:</b>\n"
+                    f"در صورت نیاز به کد ایمیلی، وارد {escape_html(clean_mail_url)} شوید و با ایمیل بالا کد را دریافت کنید.\n\n"
+                )
+            )
+            return (
+                "📌 <b>راهنمای مرحله‌به‌مرحله ورود به اکانت ChatGPT Plus:</b>\n"
+                "۱. وارد سایت https://chatgpt.com/ شوید و روی <b>Log in</b> بزنید.\n"
+                "۲. گزینه <b>ادامه با ایمیل (Continue with email)</b> را انتخاب کنید (روی «Continue with Google» کلیک نکنید).\n"
+                "۳. <b>ایمیل و رمز عبور</b> بالا را وارد کنید.\n"
+                "۴. در مرحله درخواست کد ۶ رقمی <b>2FA</b>:\n"
+                "   • وارد سایت https://2fa.cn/ (یا https://2fa.live/) شوید.\n"
+                "   • <b>کلید ۳۲ رقمی 2FA بالا</b> را کپی و در کادر تولید کد پیست کنید.\n"
+                "   • کد ۶ رقمی نمایش‌داده‌شده را در ChatGPT وارد کنید (کد خودکار رفرش می‌شود؛ در صورت انقضا از جدیدترین کد استفاده کنید).\n\n"
+                f"{mail_guide}"
+                "⚠️ <b>قوانین و شرایط فول گارانتی (ChatGPT Plus — 1M FW):</b>\n"
+                "• 🔒 <b>اطلاعات را تغییر ندهید:</b> ایمیل، رمز عبور و تنظیمات 2FA پیش از تحویل تست شده‌اند؛ دقیقاً به همان شکل تحویلی نگه دارید (هر مشکل ناشی از تغییر اطلاعات یا 2FA از گارانتی خارج است).\n"
+                "• 🚫 <b>موارد خارج از گارانتی:</b> روش ورود اشتباه یا فعالیت مغایر با قوانین Codex (از جمله ابزارهای شخص ثالث غیرمجاز) و نقض قوانین OpenAI.\n"
+                "• 💻 <b>نکته Codex:</b> در صورت نیاز به تأیید پیامکی در بخش Codex، مطابق صفحه تأیید اقدام کنید (از <b>نامبرلند</b> شماره مجازی ChatGPT بگیرید — کشور <b>شیلی</b> تست شده و اوکی است).\n"
+                "• 🚨 <b>بسیار مهم — بکاپ اطلاعات: حتماً همیشه از چت‌ها و فایل‌های مهم خود نسخه پشتیبان (Backup) داشته باشید!</b>"
+            )
+
         step5 = (
             "۵. در مرحله کد ۶ رقمی <b>2FA / Authenticator</b>:\n"
             "   • وارد سایت https://2fa.live/ شوید، <b>کلید 2FA بالا</b> را در کادر وارد کرده و <b>Submit</b> را بزنید؛ کد ۶ رقمی (هر ۳۰ ثانیه تغییر می‌کند) نمایش داده می‌شود؛ آن را در ChatGPT وارد کنید.\n"
@@ -181,6 +216,37 @@ def format_chatgpt_2fa_delivery_guide_html(
             "• <b>خروج از سایر دستگاه‌ها:</b> بلافاصله پس از ورود، گزینه <b>Log out of all devices</b> را بزنید و فقط روی <b>یک دستگاه</b> استفاده کنید.\n"
             "• 💻 <b>نکته Codex:</b> اکانت بدون شماره (Non-SMS) است؛ اگر Codex تأیید پیامکی خواست، می‌توانید شماره خودتان را لینک کنید (از <b>نامبرلند</b> شماره مجازی ChatGPT بگیرید — کشور <b>شیلی</b> تست شده و اوکی است).\n"
             "• 🚨 <b>بسیار مهم — بکاپ اطلاعات: حتماً همیشه از چت‌ها و فایل‌های مهم خود نسخه پشتیبان (Backup) داشته باشید!</b>"
+        )
+
+    if clean_mail_url:
+        mail_guide_en = (
+            "📬 <b>How to Access the Email Inbox (nyxuex.cyou):</b>\n"
+            "1. If you ever need an email verification code, open https://nyxuex.cyou/ "
+            "(optional: click <b>VI</b> at the top-right to switch to <b>EN</b>).\n"
+            "2. Paste your delivered email above into the main <b>Mailbox credentials</b> box "
+            "(no email password is required for iCloud aliases — it locates the mailbox automatically).\n"
+            "3. Click <b>Read OTP</b> (<b>Đọc OTP</b>) to view inbox messages and auto-copy the verification code.\n\n"
+            if is_nyxuex
+            else (
+                f"📬 <b>Email Inbox Access:</b>\n"
+                f"If an email code is needed, open {escape_html(clean_mail_url)} and check the delivered email.\n\n"
+            )
+        )
+        return (
+            "📌 <b>How to Log In (Step-by-Step — ChatGPT Plus):</b>\n"
+            "1. Go to https://chatgpt.com/ and select <b>Log in</b>.\n"
+            "2. Choose to <b>Continue with email</b> (do NOT click «Continue with Google»).\n"
+            "3. Enter the delivered <b>Email</b> and <b>Password</b> above.\n"
+            "4. When prompted for a 6-digit <b>2FA</b> verification code:\n"
+            "   • Open https://2fa.cn/ (or https://2fa.live/).\n"
+            "   • Copy the <b>32-character 2FA Secret</b> above and paste it into the code generator.\n"
+            "   • Enter the displayed 6-digit code in ChatGPT (the code refreshes automatically; if it expires, use the latest code).\n\n"
+            f"{mail_guide_en}"
+            "⚠️ <b>Warranty &amp; Product Notes (ChatGPT Plus — 1M FW):</b>\n"
+            "• 🔒 <b>Keep Details Unchanged:</b> Login details are tested before delivery. Keep email, password, and 2FA settings exactly as delivered.\n"
+            "• 🚫 <b>Warranty Exclusions:</b> Excludes issues from changing login/2FA settings, incorrect login methods, or violating Codex rules (including unauthorized third-party tools) and OpenAI Terms of Use.\n"
+            "• 💻 <b>Codex Note:</b> If Codex asks for phone verification, follow the instructions shown on screen.\n"
+            "• 🚨 <b>IMPORTANT — BACK UP YOUR DATA: Always keep an external backup of all important chats and files!</b>"
         )
 
     step5_en = (

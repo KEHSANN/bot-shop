@@ -652,6 +652,45 @@ def test_full_warranty_detection_and_delivery_guide() -> None:
     assert "NO WARRANTY" not in guide_en_fw_no2fa
     assert "2fa.live" not in guide_en_fw_no2fa
 
+    # 4-part ChatGPT 2FA + Webmail (nyxuex.cyou) credential parsing, formatting, and guide
+    from app.bot.keyboards.shop_kb import build_inbox_code_rows
+
+    raw_4part = "demo.alias+test@icloud.com|DemoPass@123|FFYRO3XHFD7YEJ7DCPTQG4IWWADRPIVN|https://nyxuex.cyou/"
+    parsed4 = parse_delivered_account_credential(raw_4part)
+    assert parsed4.email == "demo.alias+test@icloud.com"
+    assert parsed4.password == "DemoPass@123"
+    assert parsed4.totp_secret == "FFYRO3XHFD7YEJ7DCPTQG4IWWADRPIVN"
+    assert parsed4.inbox_url == "https://nyxuex.cyou/"
+    assert parsed4.pin is None
+    assert has_2fa_secret_credentials([raw_4part]) is True
+    # Must NOT produce a Muse auto-code watch button
+    assert build_inbox_code_rows(777, [raw_4part], lang_code="fa") == []
+
+    pretty_fa4 = format_delivered_accounts_html([raw_4part], lang="fa")
+    assert pretty_fa4 is not None
+    assert "demo.alias+test@icloud.com" in pretty_fa4
+    assert "DemoPass@123" in pretty_fa4
+    assert "FFYRO3XHFD7YEJ7DCPTQG4IWWADRPIVN" in pretty_fa4
+    assert "https://2fa.cn/" in pretty_fa4
+    assert "https://nyxuex.cyou/" in pretty_fa4
+    assert "سایت دسترسی به ایمیل" in pretty_fa4
+
+    guide_fa_nyx = format_chatgpt_2fa_delivery_guide_html(
+        lang="fa", full_warranty=True, email_access_url="https://nyxuex.cyou/"
+    )
+    assert "https://2fa.cn/" in guide_fa_nyx
+    assert "https://nyxuex.cyou/" in guide_fa_nyx
+    assert "Read OTP" in guide_fa_nyx
+    assert "اطلاعات را تغییر ندهید" in guide_fa_nyx
+
+    guide_en_nyx = format_chatgpt_2fa_delivery_guide_html(
+        lang="en", full_warranty=True, email_access_url="https://nyxuex.cyou/"
+    )
+    assert "https://2fa.cn/" in guide_en_nyx
+    assert "https://nyxuex.cyou/" in guide_en_nyx
+    assert "Read OTP" in guide_en_nyx
+    assert "Keep Details Unchanged" in guide_en_nyx
+
 
 @pytest.mark.asyncio
 async def test_lootpaglu_stock_sync_updates_both_auto_heals_id_and_notifies_transitions(

@@ -171,18 +171,17 @@ def parse_delivered_account_credential(payload: str) -> ParsedAccountCredential:
     pin: str | None = None
     totp_secret: str | None = None
     if remaining:
-        if inbox_url is not None:
+        last_candidate = remaining[-1].replace(" ", "").upper()
+        if _TOTP_SECRET_RE.fullmatch(last_candidate):
+            totp_secret = last_candidate
+            if len(remaining) >= 2:
+                password = remaining[0]
+        elif inbox_url is not None:
             password = remaining[0]
         else:
-            last_candidate = remaining[-1].replace(" ", "").upper()
-            if _TOTP_SECRET_RE.fullmatch(last_candidate):
-                totp_secret = last_candidate
-                if len(remaining) >= 2:
-                    password = remaining[0]
-            else:
-                pin = remaining[-1]
-                if len(remaining) >= 2:
-                    password = remaining[0]
+            pin = remaining[-1]
+            if len(remaining) >= 2:
+                password = remaining[0]
 
     return ParsedAccountCredential(
         email=email,
@@ -736,15 +735,21 @@ def format_delivered_accounts_html(
                 f"🔐 <b>{'کلید 2FA (Secret Key)' if is_fa else '2FA Secret Key'}:</b>\n"
                 f"<code>{escape_html(item.totp_secret)}</code>"
             )
+            twofa_site = "https://2fa.cn/" if item.inbox_url else "https://2fa.live/"
             lines.append(
-                f"🌐 <b>{'سایت دریافت کد 2FA' if is_fa else '2FA Code Generator'}:</b>\nhttps://2fa.live/"
+                f"🌐 <b>{'سایت دریافت کد 2FA' if is_fa else '2FA Code Generator'}:</b>\n{twofa_site}"
             )
         if item.pin:
             lines.append(f"🔢 <b>{'پین / کد اینباکس' if is_fa else 'Inbox PIN'}:</b>\n<code>{escape_html(item.pin)}</code>")
         if item.inbox_url:
-            lines.append(
-                f"🌐 <b>{'سایت برای دریافت کد' if is_fa else 'Verification Code Site'}:</b>\n{escape_html(item.inbox_url)}"
-            )
+            if item.totp_secret:
+                lines.append(
+                    f"📬 <b>{'سایت دسترسی به ایمیل' if is_fa else 'Email Access Site'}:</b>\n{escape_html(item.inbox_url)}"
+                )
+            else:
+                lines.append(
+                    f"🌐 <b>{'سایت برای دریافت کد' if is_fa else 'Verification Code Site'}:</b>\n{escape_html(item.inbox_url)}"
+                )
         # Preserve any extra info line (such as PIN inbox instructions)
         extra_lines = [ln.strip() for ln in item.raw.splitlines()[1:] if ln.strip()]
         for extra in extra_lines:
